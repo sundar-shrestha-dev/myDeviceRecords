@@ -1,0 +1,11 @@
+# Xcode per-user state — never share these
+xcuserdata/
+*.xcuserdatad/
+
+# Build products
+build/
+DerivedData/
+*.xcarchive
+
+# macOS
+.DS_Store

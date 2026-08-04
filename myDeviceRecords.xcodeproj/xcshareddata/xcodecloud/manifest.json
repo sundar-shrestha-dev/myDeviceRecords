@@ -1,0 +1,9 @@
+{
+  "id" : "d4fff43c-e1dc-456c-b085-73bb44b71be9",
+  "targets" : [
+    {
+      "id" : "116a3219-e03a-474f-932d-74e142e1eb04",
+      "name" : "myDeviceRecords"
+    }
+  ]
+}
