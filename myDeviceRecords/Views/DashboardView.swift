@@ -1,0 +1,382 @@
+//
+//  DashboardView.swift
+//  myDeviceRecords
+//
+
+import Charts
+import SwiftUI
+
+struct DashboardView: View {
+    @Environment(InventoryStore.self) private var store
+    @Environment(AuthStore.self) private var auth
+    @Environment(\.showServerSettings) private var showServerSettings
+    @Environment(\.showAccount) private var showAccount
+
+    @Binding var tab: AppTab
+
+    @State private var selectedAngle: Int?
+    @State private var appeared = false
+
+    private var index: InventoryIndex { store.index }
+
+    private var statusSlices: [(status: DeviceStatus, count: Int)] {
+        DeviceStatus.allCases
+            .compactMap { status in
+                let count = index.byStatus[status] ?? 0
+                return count > 0 ? (status, count) : nil
+            }
+            .sorted { $0.status.stage < $1.status.stage }
+    }
+
+    private var selectedStatus: (status: DeviceStatus, count: Int)? {
+        guard let selectedAngle else { return nil }
+        var upper = 0
+        for slice in statusSlices {
+            upper += slice.count
+            if selectedAngle < upper { return slice }
+        }
+        return nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    SyncBanner()
+                    heroCard
+                    statGrid
+                    fulfillmentCard
+                    modelMixCard
+                    capacityCard
+                    finishCard
+                    recentCard
+                    SyncFooter()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 900)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollIndicators(.hidden)
+            .refreshable { await store.refresh() }
+            .ambientBackground()
+            .navigationTitle("Overview")
+            .inlineNavigationTitle()
+            .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
+            .toolbar {
+                ToolbarItem(placement: .barTrailing) {
+                    Menu {
+                        Section("Signed in as @\(auth.username)") {
+                            Button("Account", systemImage: "person.crop.circle") { showAccount() }
+                        }
+                        Button("Refresh", systemImage: "arrow.clockwise") {
+                            Task { await store.refresh() }
+                        }
+                        Button("Server Settings", systemImage: "gearshape") { showServerSettings() }
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                }
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(80))
+            withAnimation(.snappy(duration: 0.7)) { appeared = true }
+        }
+    }
+
+    // MARK: - Hero
+
+    private var heroCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Total Records")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text("\(index.total)")
+                        .metricFont(46)
+                        .foregroundStyle(.white)
+                        .contentTransition(.numericText(value: Double(index.total)))
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("Data Health")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    HStack(spacing: 6) {
+                        Image(systemName: "heart.fill").font(.caption).foregroundStyle(.white)
+                        Text("\(index.healthScore)")
+                            .metricFont(28)
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("Deployment rate").font(.caption.weight(.medium))
+                    Spacer()
+                    Text(index.deploymentRate, format: .percent.precision(.fractionLength(0)))
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.white.opacity(0.85))
+
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.22))
+                        Capsule()
+                            .fill(.white)
+                            .frame(width: (appeared ? index.deploymentRate : 0) * proxy.size.width)
+                    }
+                }
+                .frame(height: 9)
+
+                Text("\(index.total - index.notInstalledCount) of \(index.total) units have moved past intake")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.brandGradient, in: .rect(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(.white.opacity(0.20), lineWidth: 1)
+        }
+        .shadow(color: Theme.accent.opacity(0.35), radius: 18, y: 10)
+    }
+
+    // MARK: - Stats
+
+    private var statGrid: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 160), spacing: 12)],
+            spacing: 12
+        ) {
+            StatTile(title: "Active", value: index.activeCount, symbol: "checkmark.seal.fill",
+                     tint: .mint, caption: "carrier-active") {
+                jump { $0.activations = [.active] }
+            }
+            StatTile(title: "Available", value: index.availableCount, symbol: "shippingbox.fill",
+                     tint: Theme.accent, caption: "clean & uninstalled") {
+                jump { $0.statuses = [.notInstalled]; $0.blacklists = [.clean] }
+            }
+            StatTile(title: "Claimed", value: index.claimedCount, symbol: "flag.pattern.checkered",
+                     tint: .purple, caption: "T-Mobile · AT&T · VZ") {
+                jump { $0.statuses = [.claimedTMobile, .claimedATT, .claimedVerizon] }
+            }
+            StatTile(title: "Flagged", value: index.flaggedCount, symbol: "exclamationmark.triangle.fill",
+                     tint: .orange, caption: "needs attention") {
+                jump { $0.onlyFlagged = true }
+            }
+        }
+    }
+
+    // MARK: - Fulfillment
+
+    private var fulfillmentCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Fulfillment", subtitle: "Tap a segment to inspect", symbol: "chart.pie.fill")
+
+            Chart(statusSlices, id: \.status) { slice in
+                SectorMark(
+                    angle: .value("Units", slice.count),
+                    innerRadius: .ratio(0.62),
+                    angularInset: 2
+                )
+                .cornerRadius(6)
+                .foregroundStyle(slice.status.tint)
+                .opacity(selectedStatus == nil || selectedStatus?.status == slice.status ? 1 : 0.3)
+            }
+            .chartAngleSelection(value: $selectedAngle)
+            .chartLegend(.hidden)
+            .frame(height: 210)
+            .chartBackground { _ in
+                VStack(spacing: 2) {
+                    Text("\(selectedStatus?.count ?? index.total)")
+                        .metricFont(34)
+                        .contentTransition(.numericText())
+                    Text(selectedStatus?.status.displayName ?? "All Records")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 110)
+                }
+                .animation(.snappy(duration: 0.25), value: selectedStatus?.status)
+            }
+
+            VStack(spacing: 8) {
+                ForEach(statusSlices, id: \.status) { slice in
+                    Button {
+                        jump { $0.statuses = [slice.status] }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Circle().fill(slice.status.tint).frame(width: 9, height: 9)
+                            Text(slice.status.displayName).font(.subheadline)
+                            Spacer()
+                            Text("\(slice.count)")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                            Text(Double(slice.count) / Double(max(index.total, 1)),
+                                 format: .percent.precision(.fractionLength(0)))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 42, alignment: .trailing)
+                        }
+                        .padding(.vertical, 3)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Model mix
+
+    private var modelMixCard: some View {
+        let entries = DeviceModel.allCases
+            .compactMap { model -> (DeviceModel, Int)? in
+                let count = index.byModel[model] ?? 0
+                return count > 0 ? (model, count) : nil
+            }
+            .sorted { $0.1 > $1.1 }
+
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Model Mix", symbol: "chart.bar.fill")
+
+            Chart(entries, id: \.0) { entry in
+                BarMark(
+                    x: .value("Units", appeared ? entry.1 : 0),
+                    y: .value("Model", entry.0.shortName)
+                )
+                .cornerRadius(7)
+                .foregroundStyle(Theme.gradient(Theme.accent))
+                .annotation(position: .trailing, alignment: .leading) {
+                    Text("\(entry.1)")
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .chartXAxis(.hidden)
+            .chartYAxis {
+                AxisMarks(preset: .aligned, position: .leading) { _ in
+                    AxisValueLabel().font(.caption.weight(.medium))
+                }
+            }
+            .chartXScale(domain: 0...(Double(entries.first?.1 ?? 1) * 1.18))
+            .frame(height: CGFloat(entries.count) * 38 + 12)
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Capacity
+
+    private var capacityCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Capacity Spread", symbol: "internaldrive.fill")
+            ForEach(StorageTier.allCases) { tier in
+                let count = index.byStorage[tier] ?? 0
+                Button {
+                    jump { $0.storages = [tier] }
+                } label: {
+                    VStack(spacing: 6) {
+                        HStack {
+                            Text(tier.displayName).font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text("\(count)").font(.subheadline.weight(.bold)).monospacedDigit()
+                        }
+                        MeterBar(
+                            value: appeared ? Double(count) / Double(max(index.total, 1)) : 0,
+                            tint: .indigo
+                        )
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Finish
+
+    private var finishCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Finishes", subtitle: "Tap to filter", symbol: "paintpalette.fill")
+            HStack(spacing: 10) {
+                ForEach(DeviceColor.allCases) { color in
+                    let count = index.byColor[color] ?? 0
+                    Button {
+                        jump { $0.colors = [color] }
+                    } label: {
+                        VStack(spacing: 8) {
+                            Circle()
+                                .fill(Theme.gradient(color.tint))
+                                .frame(width: 42, height: 42)
+                                .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
+                                .shadow(color: color.tint.opacity(0.45), radius: 6, y: 3)
+                            Text("\(count)").font(.subheadline.weight(.bold)).monospacedDigit()
+                            Text(color.displayName)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Recent
+
+    private var recentDevices: [Device] {
+        Array(store.devices.sorted { $0.dateAdded > $1.dateAdded }.prefix(5))
+    }
+
+    private var recentCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Recently Added", symbol: "clock.arrow.circlepath")
+
+            ForEach(recentDevices) { device in
+                NavigationLink(value: device) {
+                    DeviceRow(device: device, issues: store.issues(for: device))
+                }
+                .buttonStyle(.plain)
+                if device.id != recentDevices.last?.id { Divider().opacity(0.5) }
+            }
+
+            Button {
+                withAnimation { tab = .inventory }
+            } label: {
+                HStack {
+                    Text("View all \(index.total) records")
+                    Image(systemName: "arrow.right")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Theme.accent.opacity(0.12), in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Helpers
+
+    private func jump(_ configure: @escaping (inout DeviceQuery) -> Void) {
+        store.focus(configure)
+        withAnimation(.snappy) { tab = .inventory }
+    }
+}

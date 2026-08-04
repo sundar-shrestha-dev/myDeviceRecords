@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Required for the Mac App Store. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+
+	<!-- Outbound network access. Without this a sandboxed Mac app cannot reach
+	     the API at all, and every request fails with a connection error that
+	     looks exactly like the server being down. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+
+	<!-- Lets the export save panel write wherever the user chooses. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+</dict>
+</plist>

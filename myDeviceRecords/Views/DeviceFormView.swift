@@ -1,0 +1,330 @@
+//
+//  DeviceFormView.swift
+//  myDeviceRecords
+//
+
+import SwiftUI
+
+struct DeviceFormView: View {
+    enum Mode {
+        case create
+        case edit(Device)
+
+        var isEditing: Bool { if case .edit = self { true } else { false } }
+        var title: String { isEditing ? "Edit Unit" : "New Unit" }
+    }
+
+    @Environment(InventoryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let mode: Mode
+    @State private var draft: Device
+    @FocusState private var imeiFocused: Bool
+
+    init(mode: Mode) {
+        self.mode = mode
+        switch mode {
+        case .create: _draft = State(initialValue: .blank())
+        case .edit(let device): _draft = State(initialValue: device)
+        }
+    }
+
+    private var validity: IMEIValidity { IMEI.validate(draft.imei) }
+
+    /// A duplicate is only a problem if it collides with a *different* record.
+    private var isDuplicate: Bool {
+        store.devices.contains { $0.imei == draft.imei && $0.id != draft.id }
+    }
+
+    private var canSave: Bool { validity.isValid }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    livePreview
+                    imeiCard
+                    hardwareCard
+                    statusCard
+                    logisticsCard
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 32)
+            }
+            .scrollIndicators(.hidden)
+            .ambientBackground()
+            .navigationTitle(mode.title)
+            .inlineNavigationTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!canSave)
+                }
+            }
+            .sensoryFeedback(.success, trigger: canSave) { _, new in new }
+        }
+    }
+
+    // MARK: - Live preview
+
+    private var livePreview: some View {
+        HStack(spacing: 14) {
+            DeviceGlyph(device: draft, size: 62)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(draft.model.displayName)
+                    .font(.headline)
+                Text(draft.imei.isEmpty ? "IMEI pending" : draft.formattedIMEI)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Badge(text: draft.storage.displayName, tint: .indigo)
+                    Badge(
+                        text: draft.status.shortName,
+                        symbol: draft.status.symbol,
+                        tint: draft.status.tint,
+                        filled: true
+                    )
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(.snappy(duration: 0.25), value: draft)
+        .cardSurface(padding: 16)
+    }
+
+    // MARK: - IMEI
+
+    private var imeiCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "IMEI", subtitle: "15 digits, Luhn-checked live", symbol: "number")
+
+            TextField("000000000000000", text: $draft.imei)
+                .numericKeyboard()
+                .font(.system(.title3, design: .monospaced))
+                .focused($imeiFocused)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(.background.tertiary, in: .rect(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(validationColor.opacity(0.7), lineWidth: 1.5)
+                }
+                .onChange(of: draft.imei) { _, newValue in
+                    // Keep the field numeric and bounded without fighting the keyboard.
+                    let digits = String(newValue.filter(\.isNumber).prefix(15))
+                    if digits != newValue { draft.imei = digits }
+                }
+
+            HStack(spacing: 8) {
+                ForEach(0..<15, id: \.self) { index in
+                    Capsule()
+                        .fill(index < draft.imei.count ? validationColor : Color.primary.opacity(0.12))
+                        .frame(height: 4)
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: draft.imei.count)
+
+            Label(
+                isDuplicate && validity.isValid ? "Already in inventory — this will be a duplicate" : validity.message,
+                systemImage: statusSymbol
+            )
+            .font(.caption.weight(.medium))
+            .foregroundStyle(isDuplicate && validity.isValid ? .orange : validationColor)
+            .contentTransition(.opacity)
+        }
+        .cardSurface(padding: 18)
+    }
+
+    private var validationColor: Color {
+        switch validity {
+        case .valid: isDuplicate ? .orange : .green
+        case .empty: .secondary
+        default: .red
+        }
+    }
+
+    private var statusSymbol: String {
+        switch validity {
+        case .valid: isDuplicate ? "exclamationmark.triangle.fill" : "checkmark.seal.fill"
+        case .empty: "number.circle"
+        default: "xmark.seal.fill"
+        }
+    }
+
+    // MARK: - Hardware
+
+    private var hardwareCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Hardware", symbol: "cpu.fill")
+
+            Picker("Model", selection: $draft.model) {
+                ForEach(DeviceModel.allCases, id: \.self) { model in
+                    Text(model.displayName).tag(model)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Capacity").font(.subheadline).foregroundStyle(.secondary)
+                Picker("Capacity", selection: $draft.storage) {
+                    ForEach(StorageTier.allCases, id: \.self) { tier in
+                        Text(tier.displayName).tag(tier)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Finish").font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 14) {
+                    ForEach(DeviceColor.allCases, id: \.self) { color in
+                        Button {
+                            withAnimation(.snappy) { draft.color = color }
+                        } label: {
+                            Circle()
+                                .fill(Theme.gradient(color.tint))
+                                .frame(width: 38, height: 38)
+                                .overlay {
+                                    // Space Black needs a stronger edge to stay
+                                    // visible against a dark card.
+                                    Circle().strokeBorder(.primary.opacity(0.3), lineWidth: 1)
+                                }
+                                .overlay {
+                                    if draft.color == color {
+                                        Circle()
+                                            .strokeBorder(Theme.accent, lineWidth: 2.5)
+                                            .padding(-4)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text(draft.color.displayName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Toggle(isOn: $draft.isUsed) {
+                Label("Previously used", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline)
+            }
+            .tint(Theme.accent)
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Status
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Status", symbol: "flag.fill")
+
+            FlowLayout(spacing: 8) {
+                ForEach(DeviceStatus.allCases, id: \.self) { status in
+                    FilterChip(
+                        label: status.shortName,
+                        symbol: status.symbol,
+                        tint: status.tint,
+                        isOn: draft.status == status
+                    ) {
+                        withAnimation(.snappy) { draft.status = status }
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Activation").font(.subheadline).foregroundStyle(.secondary)
+                Picker("Activation", selection: $draft.activation) {
+                    ForEach(Activation.allCases, id: \.self) { state in
+                        Text(state.displayName).tag(state)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Blacklist").font(.subheadline).foregroundStyle(.secondary)
+                Picker("Blacklist", selection: $draft.blacklist) {
+                    ForEach(BlacklistState.allCases, id: \.self) { state in
+                        Text(state.displayName).tag(state)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("SIM Lock").font(.subheadline).foregroundStyle(.secondary)
+                Picker("SIM Lock", selection: $draft.lock) {
+                    ForEach(LockState.allCases, id: \.self) { state in
+                        Text(state.displayName).tag(state)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Logistics
+
+    private var logisticsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Logistics", symbol: "shippingbox.fill")
+
+            LabeledContent("Country") {
+                TextField("USA", text: $draft.country)
+                    .multilineTextAlignment(.trailing)
+                    .uppercaseInput()
+            }
+
+            Divider()
+
+            LabeledContent("Carrier") {
+                TextField("Optional", text: $draft.carrier)
+                    .multilineTextAlignment(.trailing)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Notes").font(.subheadline).foregroundStyle(.secondary)
+                TextField("Anything worth flagging", text: $draft.remark, axis: .vertical)
+                    .lineLimit(2...5)
+                    .padding(10)
+                    .background(.background.tertiary, in: .rect(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Save
+
+    private func save() {
+        // Dismiss immediately; the store applies the change optimistically and
+        // rolls back with a banner if the server rejects it.
+        let payload = draft
+        let editing = mode.isEditing
+        dismiss()
+        Task {
+            if editing {
+                await store.update(payload)
+            } else {
+                await store.add(payload)
+            }
+        }
+    }
+}
+
+#Preview {
+    DeviceFormView(mode: .create)
+        .environment(InventoryStore.preview())
+}

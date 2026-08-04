@@ -1,0 +1,241 @@
+//
+//  Exporter.swift
+//  myDeviceRecords
+//
+//  Turns records into a file. CSV for spreadsheets, JSON for anything that has
+//  to read it back programmatically.
+//
+
+import Foundation
+
+#if os(macOS)
+import AppKit
+#endif
+
+enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
+    case csv, json
+
+    var id: String { rawValue }
+    var displayName: String { self == .csv ? "CSV" : "JSON" }
+    var fileExtension: String { rawValue }
+    var symbol: String { self == .csv ? "tablecells" : "curlybraces" }
+
+    var detail: String {
+        switch self {
+        case .csv: "Opens in Numbers, Excel, or Google Sheets."
+        case .json: "Preserves every field exactly, for re-import or scripting."
+        }
+    }
+}
+
+enum ExportScope: String, CaseIterable, Identifiable, Sendable {
+    case currentView, all, flagged
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .currentView: "Current View"
+        case .all: "All Records"
+        case .flagged: "Flagged Only"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .currentView: "Exactly what's on screen — search, filters and sort applied."
+        case .all: "Every record, ignoring the current filters."
+        case .flagged: "Only records with a data-quality flag."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .currentView: "line.3.horizontal.decrease.circle"
+        case .all: "tray.full"
+        case .flagged: "exclamationmark.triangle"
+        }
+    }
+}
+
+enum Exporter {
+
+    // MARK: Building
+
+    /// Resolves a scope against the store's current state.
+    @MainActor
+    static func devices(for scope: ExportScope, store: InventoryStore) -> [Device] {
+        switch scope {
+        case .currentView: store.results.allDevices
+        case .all: store.devices
+        case .flagged: store.index.flaggedDevices
+        }
+    }
+
+    static func data(
+        _ devices: [Device],
+        format: ExportFormat,
+        index: InventoryIndex
+    ) throws -> Data {
+        switch format {
+        case .csv: Data(csv(devices, index: index).utf8)
+        case .json: try json(devices, index: index)
+        }
+    }
+
+    static func filename(format: ExportFormat, scope: ExportScope, date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmm"
+        let suffix = switch scope {
+        case .currentView: "view"
+        case .all: "all"
+        case .flagged: "flagged"
+        }
+        return "device-records-\(suffix)-\(formatter.string(from: date)).\(format.fileExtension)"
+    }
+
+    // MARK: CSV
+
+    private static let csvColumns = [
+        "IMEI", "Model", "Status", "Capacity", "Finish", "Activation",
+        "Blacklist", "SIM Lock", "Condition", "Country", "Carrier",
+        "Notes", "Issues", "IMEI Valid", "Date Added",
+    ]
+
+    static func csv(_ devices: [Device], index: InventoryIndex) -> String {
+        var out = csvColumns.joined(separator: ",") + "\r\n"
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+
+        for device in devices {
+            let issues = index.issues(for: device).map(\.title).joined(separator: "; ")
+            let fields = [
+                device.imei,
+                device.model.displayName,
+                device.status.displayName,
+                device.storage.displayName,
+                device.color.displayName,
+                device.activation.displayName,
+                device.blacklist.displayName,
+                device.lock.displayName,
+                device.isUsed ? "Used" : "New",
+                device.displayCountry,
+                device.carrier,
+                device.remark,
+                issues,
+                IMEI.isValid(device.imei) ? "Yes" : "No",
+                formatter.string(from: device.dateAdded),
+            ]
+            out += fields.map(escape).joined(separator: ",") + "\r\n"
+        }
+        return out
+    }
+
+    /// RFC-4180 quoting. Without this a note containing a comma silently
+    /// shifts every following column by one.
+    private static func escape(_ value: String) -> String {
+        guard value.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else {
+            return value
+        }
+        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    // MARK: JSON
+
+    private struct ExportedDevice: Encodable {
+        let imei: String
+        let imeiFormatted: String
+        let imeiValid: Bool
+        let model: String
+        let modelName: String
+        let status: String
+        let statusName: String
+        let storage: String
+        let storageName: String
+        let color: String
+        let colorName: String
+        let activation: String
+        let blacklist: String
+        let lockState: String
+        let condition: String
+        let country: String
+        let carrier: String
+        let notes: String
+        let issues: [String]
+        let dateAdded: Date
+    }
+
+    private struct ExportEnvelope: Encodable {
+        let exportedAt: Date
+        let recordCount: Int
+        let healthScore: Int
+        let devices: [ExportedDevice]
+    }
+
+    static func json(_ devices: [Device], index: InventoryIndex) throws -> Data {
+        let payload = ExportEnvelope(
+            exportedAt: Date(),
+            recordCount: devices.count,
+            healthScore: index.healthScore,
+            devices: devices.map { device in
+                ExportedDevice(
+                    imei: device.imei,
+                    imeiFormatted: device.formattedIMEI,
+                    imeiValid: IMEI.isValid(device.imei),
+                    model: device.model.rawValue,
+                    modelName: device.model.displayName,
+                    status: device.status.rawValue,
+                    statusName: device.status.displayName,
+                    storage: device.storage.rawValue,
+                    storageName: device.storage.displayName,
+                    color: device.color.rawValue,
+                    colorName: device.color.displayName,
+                    activation: device.activation.rawValue,
+                    blacklist: device.blacklist.rawValue,
+                    lockState: device.lock.rawValue,
+                    condition: device.isUsed ? "used" : "new",
+                    country: device.displayCountry,
+                    carrier: device.carrier,
+                    notes: device.remark,
+                    issues: index.issues(for: device).map(\.rawValue),
+                    dateAdded: device.dateAdded
+                )
+            }
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(payload)
+    }
+
+    // MARK: Delivery
+
+    /// Writes to a temporary file so the result can be handed to a share sheet
+    /// or a save panel by URL.
+    static func writeTemporary(_ data: Data, filename: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    #if os(macOS)
+    /// Mac has no share sheet worth using for this — a save panel is what the
+    /// user expects, and it lets them choose the destination directly.
+    @MainActor
+    static func presentSavePanel(data: Data, filename: String) -> Bool {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = filename
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+    #endif
+}
