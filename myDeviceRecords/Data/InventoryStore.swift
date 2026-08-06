@@ -172,6 +172,50 @@ final class InventoryStore {
         }
     }
 
+    // MARK: Reward claims
+
+    /// Reserve, claim, or release a set of units in one call.
+    ///
+    /// Unlike the other mutations this one is *not* applied optimistically. A
+    /// claim is all-or-nothing on the server — it refuses the whole set if any
+    /// unit in it is blacklisted or non-US — so showing four units as claimed
+    /// and then snapping them back would misrepresent the one operation whose
+    /// atomicity is the entire point.
+    ///
+    /// Returns true when the claim went through.
+    @discardableResult
+    func setRewardState(
+        _ state: RewardState,
+        for selection: [Device],
+        claimedBy: String = "",
+        claimReference: String = "",
+        claimedAt: Date? = nil
+    ) async -> Bool {
+        guard !selection.isEmpty else { return false }
+
+        do {
+            let result = try await InventoryAPI.setRewardState(
+                state,
+                for: selection,
+                claimedBy: claimedBy,
+                claimReference: claimReference,
+                claimedAt: claimedAt
+            )
+            var updated = devices
+            for saved in result.items {
+                if let position = updated.firstIndex(where: { $0.id == saved.id }) {
+                    updated[position] = saved
+                }
+            }
+            devices = updated
+            persist()
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
     /// Moves a unit one step along the pipeline — backs swipe and menu actions.
     func advance(_ device: Device) async {
         let next: DeviceStatus = switch device.status {
@@ -197,6 +241,7 @@ final class InventoryStore {
     var total: Int { index.total }
     var healthScore: Int { index.healthScore }
     var flaggedDevices: [Device] { index.flaggedDevices }
+    var claimGroups: [ClaimGroup] { index.claimGroups }
 
     /// Applies a filter preset and jumps the list to it.
     func focus(_ configure: (inout DeviceQuery) -> Void) {

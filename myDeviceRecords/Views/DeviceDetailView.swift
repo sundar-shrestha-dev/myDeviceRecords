@@ -30,6 +30,8 @@ struct DeviceDetailView: View {
                 header
                 if !issues.isEmpty { issueCard }
                 pipelineCard
+                rewardCard
+                if current.hasLine || current.isAssigned || current.hasSIM { lineCard }
                 identityCard
                 hardwareCard
                 if !current.remark.isEmpty { notesCard }
@@ -98,13 +100,18 @@ struct DeviceDetailView: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6) {
+                Badge(text: current.availability.displayName, symbol: current.availability.symbol,
+                      tint: current.availability.tint, filled: true)
                 Badge(text: current.activation.displayName, symbol: current.activation.symbol,
                       tint: current.activation.tint, filled: true)
                 Badge(text: current.blacklist.displayName, symbol: current.blacklist.symbol,
                       tint: current.blacklist.tint, filled: true)
                 Badge(text: current.lock.displayName, symbol: current.lock.symbol,
                       tint: current.lock.tint)
+                if current.isNonUS {
+                    Badge(text: "Non-US", symbol: "globe.badge.chevron.backward", tint: .blue)
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -163,6 +170,115 @@ struct DeviceDetailView: View {
         .cardSurface(padding: 18)
     }
 
+    // MARK: - Reward
+
+    private var rewardCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: "Reward",
+                subtitle: current.availability.detail,
+                symbol: "gift.fill",
+                tint: current.availability.tint
+            )
+
+            DetailRow(
+                label: "Availability",
+                value: current.availability.displayName,
+                symbol: current.availability.symbol,
+                tint: current.availability.tint
+            )
+            DetailRow(
+                label: "Reward State",
+                value: current.rewardState.displayName,
+                symbol: current.rewardState.symbol,
+                tint: current.rewardState.tint
+            )
+
+            if !current.claimedBy.isEmpty {
+                DetailRow(label: "Claimed By", value: current.claimedBy, symbol: "person.fill")
+            }
+            if !current.claimReference.isEmpty {
+                DetailRow(
+                    label: "Reference",
+                    value: current.claimReference,
+                    symbol: "number.square.fill",
+                    monospaced: true
+                )
+            }
+            if let claimedAt = current.claimedAt {
+                DetailRow(
+                    label: "Claimed",
+                    value: claimedAt.formatted(date: .abbreviated, time: .omitted),
+                    symbol: "calendar.badge.checkmark"
+                )
+            }
+
+            // The reward state stays on the record even when the unit has gone
+            // ineligible — that history is what makes a claim auditable — so
+            // the conflict has to be stated rather than hidden.
+            if current.availability.isIneligible, current.rewardState != .free {
+                Label(
+                    "Still recorded against a claim, but no longer usable for one.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.orange)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Line
+
+    private var lineCard: some View {
+        VStack(spacing: 12) {
+            SectionHeader(title: "Line", symbol: "phone.fill")
+
+            if current.hasLine {
+                DetailRow(
+                    label: "Number",
+                    value: current.formattedPhoneNumber,
+                    symbol: "phone.fill",
+                    monospaced: true
+                )
+            }
+            if current.hasSIM {
+                DetailRow(
+                    label: "ICCID",
+                    value: current.formattedICCID,
+                    symbol: "simcard.fill",
+                    monospaced: true
+                )
+            }
+            DetailRow(
+                label: "Assigned To",
+                value: current.displayAssignee,
+                symbol: current.isAssigned ? "person.fill" : "person.slash.fill",
+                tint: current.isAssigned ? Theme.accent : .secondary
+            )
+            if current.isPrimary {
+                DetailRow(label: "Primary Line", value: "Yes", symbol: "star.fill", tint: .yellow)
+            }
+            if !current.imei2.isEmpty {
+                DetailRow(
+                    label: "Second IMEI",
+                    value: current.formattedIMEI2,
+                    symbol: "number",
+                    monospaced: true
+                )
+            }
+            if !current.serialNumber.isEmpty {
+                DetailRow(
+                    label: "Serial",
+                    value: current.serialNumber,
+                    symbol: "barcode",
+                    monospaced: true
+                )
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
     // MARK: - Identity
 
     private var identityCard: some View {
@@ -196,6 +312,12 @@ struct DeviceDetailView: View {
     private var hardwareCard: some View {
         VStack(spacing: 12) {
             SectionHeader(title: "Hardware", symbol: "cpu.fill")
+            DetailRow(
+                label: "Manufacturer",
+                value: current.make.displayName,
+                symbol: current.make.symbol,
+                tint: current.make.tint
+            )
             DetailRow(label: "Model", value: current.model.displayName, symbol: current.model.symbol)
             DetailRow(label: "Capacity", value: current.storage.displayName, symbol: "internaldrive")
             HStack(spacing: 10) {

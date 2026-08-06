@@ -233,8 +233,30 @@ struct DeviceRow: View {
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
 
+                // The line and its holder only exist on non-Apple stock, so
+                // this row stays absent rather than showing empty placeholders
+                // for the majority of the inventory.
+                if device.hasLine || device.isAssigned {
+                    HStack(spacing: 6) {
+                        if device.hasLine {
+                            Label(device.formattedPhoneNumber, systemImage: "phone.fill")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if device.isAssigned {
+                            Label(device.assignedTo, systemImage: "person.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
                 HStack(spacing: 5) {
-                    Badge(text: device.storage.displayName, tint: .indigo)
+                    if device.storage != .unknown {
+                        Badge(text: device.storage.displayName, tint: .indigo)
+                    }
                     Badge(
                         text: device.status.shortName,
                         symbol: device.status.symbol,
@@ -255,6 +277,14 @@ struct DeviceRow: View {
                     .fill(device.activation.tint)
                     .frame(width: 8, height: 8)
                     .shadow(color: device.activation.tint.opacity(0.7), radius: 4)
+                // Availability is the reward pipeline's headline fact, so it
+                // gets the trailing slot. `free` is the resting state and
+                // would be noise on nearly every row, so it stays silent.
+                if device.availability != .free {
+                    Image(systemName: device.availability.symbol)
+                        .font(.caption2)
+                        .foregroundStyle(device.availability.tint)
+                }
                 Text(device.displayCountry)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)

@@ -12,13 +12,15 @@ import SwiftUI
 // MARK: - Sorting
 
 enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
-    case dateAdded, model, status, capacity, imei, country, carrier, condition
+    case dateAdded, make, model, status, capacity, imei, country, carrier, condition
+    case availability, assignee, line
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .dateAdded: "Date Added"
+        case .make: "Manufacturer"
         case .model: "Model"
         case .status: "Status"
         case .capacity: "Capacity"
@@ -26,12 +28,16 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
         case .country: "Country"
         case .carrier: "Carrier"
         case .condition: "Condition"
+        case .availability: "Availability"
+        case .assignee: "Assigned To"
+        case .line: "Phone Number"
         }
     }
 
     var symbol: String {
         switch self {
         case .dateAdded: "calendar"
+        case .make: "building.2.fill"
         case .model: "iphone.gen3"
         case .status: "flag.fill"
         case .capacity: "internaldrive.fill"
@@ -39,6 +45,9 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
         case .country: "globe"
         case .carrier: "antenna.radiowaves.left.and.right"
         case .condition: "sparkles"
+        case .availability: "checkmark.circle.fill"
+        case .assignee: "person.fill"
+        case .line: "phone.fill"
         }
     }
 
@@ -50,6 +59,7 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
         case .capacity: ascending ? "Smallest first" : "Largest first"
         case .status: ascending ? "Earliest stage" : "Latest stage"
         case .condition: ascending ? "New first" : "Used first"
+        case .availability: ascending ? "Available first" : "Ineligible first"
         default: ascending ? "A → Z" : "Z → A"
         }
     }
@@ -58,13 +68,15 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
 // MARK: - Grouping
 
 enum GroupBy: String, CaseIterable, Identifiable, Codable, Sendable {
-    case none, model, status, storage, color, country, activation, lock, condition, health
+    case none, make, model, status, storage, color, country, activation, lock, condition, health
+    case availability, assignee, claim
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .none: "No Grouping"
+        case .make: "Manufacturer"
         case .model: "Model"
         case .status: "Status"
         case .storage: "Capacity"
@@ -74,12 +86,16 @@ enum GroupBy: String, CaseIterable, Identifiable, Codable, Sendable {
         case .lock: "SIM Lock"
         case .condition: "Condition"
         case .health: "Health"
+        case .availability: "Availability"
+        case .assignee: "Assigned To"
+        case .claim: "Claim"
         }
     }
 
     var symbol: String {
         switch self {
         case .none: "list.bullet"
+        case .make: "building.2.fill"
         case .model: "iphone.gen3"
         case .status: "flag.fill"
         case .storage: "internaldrive.fill"
@@ -89,6 +105,9 @@ enum GroupBy: String, CaseIterable, Identifiable, Codable, Sendable {
         case .lock: "lock.fill"
         case .condition: "sparkles"
         case .health: "heart.text.square.fill"
+        case .availability: "checkmark.circle.fill"
+        case .assignee: "person.fill"
+        case .claim: "person.badge.shield.checkmark.fill"
         }
     }
 }
@@ -108,11 +127,55 @@ enum ConditionFilter: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+// MARK: - Line and market
+
+/// Whether a unit carries a phone number, and whether its SIM is on file.
+/// Blank throughout the Apple sheet, so "any" has to stay the default or the
+/// list would appear to lose half the inventory.
+enum PresenceFilter: String, CaseIterable, Identifiable, Codable, Sendable {
+    case any, present, absent
+
+    var id: String { rawValue }
+
+    func label(present: String, absent: String) -> String {
+        switch self {
+        case .any: "Any"
+        case .present: present
+        case .absent: absent
+        }
+    }
+
+    /// Whether a record with `hasValue` passes this filter.
+    func accepts(_ hasValue: Bool) -> Bool {
+        switch self {
+        case .any: true
+        case .present: hasValue
+        case .absent: !hasValue
+        }
+    }
+}
+
+/// Market eligibility. An explicit facet rather than a country search, because
+/// a blank country means unrecorded, not foreign.
+enum MarketFilter: String, CaseIterable, Identifiable, Codable, Sendable {
+    case any, us, nonUS
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .any: "Any"
+        case .us: "US Only"
+        case .nonUS: "Non-US"
+        }
+    }
+}
+
 // MARK: - Query
 
 struct DeviceQuery: Codable, Equatable, Sendable {
     var searchText: String = ""
 
+    var makes: Set<DeviceMake> = []
     var models: Set<DeviceModel> = []
     var statuses: Set<DeviceStatus> = []
     var storages: Set<StorageTier> = []
@@ -125,6 +188,14 @@ struct DeviceQuery: Codable, Equatable, Sendable {
     var condition: ConditionFilter = .any
     var onlyFlagged = false
 
+    /// The derived bucket — the reward pipeline's primary facet.
+    var availabilities: Set<Availability> = []
+    var assignees: Set<String> = []
+    var line: PresenceFilter = .any
+    var sim: PresenceFilter = .any
+    var market: MarketFilter = .any
+    var onlyPrimary = false
+
     var sort: SortField = .dateAdded
     var sortAscending = false
     var groupBy: GroupBy = .none
@@ -134,11 +205,16 @@ struct DeviceQuery: Codable, Equatable, Sendable {
     /// Number of active constraints, excluding the search text — drives the
     /// badge on the filter button.
     var activeFilterCount: Int {
-        models.count + statuses.count + storages.count + colors.count
+        makes.count + models.count + statuses.count + storages.count + colors.count
             + blacklists.count + locks.count + activations.count
             + countries.count + issues.count
+            + availabilities.count + assignees.count
             + (condition == .any ? 0 : 1)
             + (onlyFlagged ? 1 : 0)
+            + (line == .any ? 0 : 1)
+            + (sim == .any ? 0 : 1)
+            + (market == .any ? 0 : 1)
+            + (onlyPrimary ? 1 : 0)
     }
 
     var hasFilters: Bool { activeFilterCount > 0 }
@@ -164,6 +240,10 @@ struct DeviceQuery: Codable, Equatable, Sendable {
     /// Human-readable list of what's currently applied, for the results header.
     var summaryChips: [String] {
         var chips: [String] = []
+        if !availabilities.isEmpty {
+            chips.append(label("Availability", availabilities.map(\.shortName)))
+        }
+        if !makes.isEmpty { chips.append(label("Make", makes.map(\.displayName))) }
         if !models.isEmpty { chips.append(label("Model", models.map(\.shortName))) }
         if !statuses.isEmpty { chips.append(label("Status", statuses.map(\.shortName))) }
         if !storages.isEmpty { chips.append(label("Capacity", storages.map(\.displayName))) }
@@ -173,7 +253,12 @@ struct DeviceQuery: Codable, Equatable, Sendable {
         if !activations.isEmpty { chips.append(label("Activation", activations.map(\.displayName))) }
         if !countries.isEmpty { chips.append(label("Country", Array(countries))) }
         if !issues.isEmpty { chips.append(label("Issue", issues.map(\.title))) }
+        if !assignees.isEmpty { chips.append(label("Assigned", Array(assignees))) }
         if condition != .any { chips.append("Condition: \(condition.displayName)") }
+        if line != .any { chips.append("Line: \(line.label(present: "Has line", absent: "No line"))") }
+        if sim != .any { chips.append("SIM: \(sim.label(present: "Has SIM", absent: "No SIM"))") }
+        if market != .any { chips.append("Market: \(market.displayName)") }
+        if onlyPrimary { chips.append("Primary line only") }
         if onlyFlagged { chips.append("Flagged only") }
         return chips
     }
@@ -190,12 +275,14 @@ struct DeviceQuery: Codable, Equatable, Sendable {
 /// happens to land in the right column.
 struct SearchTerm: Equatable, Sendable {
     enum Scope: String, CaseIterable, Sendable {
-        case any, imei, model, status, carrier, country, note, storage, color
+        case any, imei, make, model, status, carrier, country, note, storage, color
+        case phone, sim, serial, assigned, claim
 
         var hint: String {
             switch self {
             case .any: "anything"
             case .imei: "IMEI"
+            case .make: "manufacturer"
             case .model: "model"
             case .status: "status"
             case .carrier: "carrier"
@@ -203,6 +290,11 @@ struct SearchTerm: Equatable, Sendable {
             case .note: "note"
             case .storage: "capacity"
             case .color: "finish"
+            case .phone: "phone number"
+            case .sim: "ICCID"
+            case .serial: "serial number"
+            case .assigned: "assigned holder"
+            case .claim: "claim holder or reference"
             }
         }
     }
@@ -233,7 +325,10 @@ struct SearchTerm: Equatable, Sendable {
     func matches(_ device: Device, haystack: String) -> Bool {
         switch scope {
         case .any:      haystack.contains(text)
-        case .imei:     device.imei.contains(text) || device.formattedIMEI.lowercased().contains(text)
+        case .imei:     device.imei.contains(text)
+                     || device.formattedIMEI.lowercased().contains(text)
+                     || device.imei2.contains(text)
+        case .make:     device.make.displayName.lowercased().contains(text)
         case .model:    device.model.displayName.lowercased().contains(text)
                      || device.model.shortName.lowercased().contains(text)
         case .status:   device.status.displayName.lowercased().contains(text)
@@ -245,7 +340,24 @@ struct SearchTerm: Equatable, Sendable {
                             .replacingOccurrences(of: " ", with: "")
                             .contains(text.replacingOccurrences(of: " ", with: ""))
         case .color:    device.color.displayName.lowercased().contains(text)
+        // Numbers are stored as bare digits, so "214-656" only matches once
+        // the separators the user typed are stripped back off.
+        case .phone:    Self.digitsMatch(device.phoneNumber, text)
+                     || device.formattedPhoneNumber.contains(text)
+        case .sim:      Self.digitsMatch(device.iccid, text)
+        case .serial:   device.serialNumber.lowercased().contains(text)
+        case .assigned: device.assignedTo.lowercased().contains(text)
+        case .claim:    device.claimedBy.lowercased().contains(text)
+                     || device.claimReference.lowercased().contains(text)
         }
+    }
+
+    /// Compares two digit strings ignoring whatever separators either side
+    /// happens to carry.
+    private static func digitsMatch(_ stored: String, _ typed: String) -> Bool {
+        let needle = typed.filter(\.isNumber)
+        guard !needle.isEmpty else { return false }
+        return stored.filter(\.isNumber).contains(needle)
     }
 }
 
@@ -285,6 +397,11 @@ enum QueryEngine {
         let terms = SearchTerm.parse(query.searchText.trimmed)
 
         let matched = index.devices.filter { device in
+            if !query.makes.isEmpty, !query.makes.contains(device.make) { return false }
+            if !query.availabilities.isEmpty,
+               !query.availabilities.contains(device.availability) { return false }
+            if !query.assignees.isEmpty,
+               !query.assignees.contains(device.assignedTo.trimmed) { return false }
             if !query.models.isEmpty, !query.models.contains(device.model) { return false }
             if !query.statuses.isEmpty, !query.statuses.contains(device.status) { return false }
             if !query.storages.isEmpty, !query.storages.contains(device.storage) { return false }
@@ -300,6 +417,16 @@ enum QueryEngine {
             case .used: if !device.isUsed { return false }
             }
 
+            if !query.line.accepts(device.hasLine) { return false }
+            if !query.sim.accepts(device.hasSIM) { return false }
+
+            switch query.market {
+            case .any: break
+            case .us: if device.isNonUS { return false }
+            case .nonUS: if !device.isNonUS { return false }
+            }
+
+            if query.onlyPrimary, !device.isPrimary { return false }
             if query.onlyFlagged, !index.isFlagged(device) { return false }
 
             if !query.issues.isEmpty {
@@ -338,10 +465,31 @@ enum QueryEngine {
                 ordered = lhs.dateAdded == rhs.dateAdded
                     ? lhs.imei < rhs.imei
                     : lhs.dateAdded < rhs.dateAdded
+            case .make:
+                ordered = lhs.make.displayName == rhs.make.displayName
+                    ? lhs.imei < rhs.imei
+                    : lhs.make.displayName < rhs.make.displayName
             case .model:
                 ordered = lhs.model.displayName == rhs.model.displayName
                     ? lhs.imei < rhs.imei
                     : lhs.model.displayName < rhs.model.displayName
+            case .availability:
+                // By declaration order, so ascending runs free → ineligible.
+                let left = Availability.allCases.firstIndex(of: lhs.availability) ?? 0
+                let right = Availability.allCases.firstIndex(of: rhs.availability) ?? 0
+                ordered = left == right ? lhs.imei < rhs.imei : left < right
+            case .assignee:
+                // Unassigned sorts last ascending; an empty string would
+                // otherwise float to the top and bury the real holders.
+                let left = lhs.assignedTo.trimmed.isEmpty
+                    ? "\u{10FFFF}" : lhs.assignedTo.lowercased()
+                let right = rhs.assignedTo.trimmed.isEmpty
+                    ? "\u{10FFFF}" : rhs.assignedTo.lowercased()
+                ordered = left == right ? lhs.imei < rhs.imei : left < right
+            case .line:
+                let left = lhs.phoneNumber.isEmpty ? "\u{10FFFF}" : lhs.phoneNumber
+                let right = rhs.phoneNumber.isEmpty ? "\u{10FFFF}" : rhs.phoneNumber
+                ordered = left == right ? lhs.imei < rhs.imei : left < right
             case .status:
                 ordered = lhs.status.stage == rhs.status.stage
                     ? lhs.imei < rhs.imei
@@ -396,10 +544,31 @@ enum QueryEngine {
             switch groupBy {
             case .none:
                 return ("all", 0, "All", "list.bullet", Theme.accent)
+            case .make:
+                return (device.make.rawValue,
+                        DeviceMake.allCases.firstIndex(of: device.make) ?? 0,
+                        device.make.displayName, device.make.symbol, device.make.tint)
             case .model:
                 return (device.model.rawValue,
                         DeviceModel.allCases.firstIndex(of: device.model) ?? 0,
                         device.model.displayName, device.model.symbol, device.model.tint)
+            case .availability:
+                let bucket = device.availability
+                return (bucket.rawValue,
+                        Availability.allCases.firstIndex(of: bucket) ?? 0,
+                        bucket.displayName, bucket.symbol, bucket.tint)
+            case .assignee:
+                let holder = device.displayAssignee
+                // Unassigned last, so the real holders lead the section list.
+                return (holder, device.isAssigned ? 0 : 1, holder,
+                        device.isAssigned ? "person.fill" : "person.slash.fill",
+                        device.isAssigned ? Theme.accent : Color.secondary)
+            case .claim:
+                guard let key = device.claimKey else {
+                    return ("unclaimed", 1, "No Claim", "circle.dashed", Color.secondary)
+                }
+                return (key.displayName, 0, key.displayName,
+                        "person.badge.shield.checkmark.fill", device.rewardState.tint)
             case .status:
                 return (device.status.rawValue, device.status.stage,
                         device.status.displayName, device.status.symbol, device.status.tint)
@@ -450,12 +619,21 @@ enum QueryEngine {
                     tint: value.tint, devices: value.devices
                 ))
             }
-            // Country has no natural order, so fall back to the biggest group
-            // first — otherwise the section list is arbitrary.
+            // Country, holder and claim are free text with no natural order, so
+            // they fall back to the biggest group first — otherwise the
+            // section list is arbitrary. The `order` field still leads, which
+            // is what keeps "Unassigned" and "No Claim" pinned to the bottom.
             .sorted {
-                groupBy == .country
-                    ? ($0.group.count, $1.group.title) > ($1.group.count, $0.group.title)
-                    : ($0.order, $0.group.title) < ($1.order, $1.group.title)
+                switch groupBy {
+                case .country:
+                    ($0.group.count, $1.group.title) > ($1.group.count, $0.group.title)
+                case .assignee, .claim:
+                    $0.order == $1.order
+                        ? ($0.group.count, $1.group.title) > ($1.group.count, $0.group.title)
+                        : $0.order < $1.order
+                default:
+                    ($0.order, $0.group.title) < ($1.order, $1.group.title)
+                }
             }
             .map(\.group)
 

@@ -46,6 +46,8 @@ struct DeviceFormView: View {
                     imeiCard
                     hardwareCard
                     statusCard
+                    lineCard
+                    rewardCard
                     logisticsCard
                 }
                 .padding(.horizontal, 16)
@@ -161,10 +163,23 @@ struct DeviceFormView: View {
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader(title: "Hardware", symbol: "cpu.fill")
 
+            Picker("Manufacturer", selection: $draft.make) {
+                ForEach(DeviceMake.allCases, id: \.self) { make in
+                    Text(make.displayName).tag(make)
+                }
+            }
+
             Picker("Model", selection: $draft.model) {
                 ForEach(DeviceModel.allCases, id: \.self) { model in
                     Text(model.displayName).tag(model)
                 }
+            }
+            .onChange(of: draft.model) { _, newModel in
+                // Follow the model's manufacturer unless the user has already
+                // said otherwise — picking "Galaxy S25" and being left on
+                // Apple is a silent mis-file waiting to happen. `other` is
+                // excluded because it belongs to every maker.
+                if newModel != .other { draft.make = newModel.make }
             }
 
             Divider()
@@ -269,6 +284,163 @@ struct DeviceFormView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Line assignment
+
+    /// Who is carrying the unit and on which number. Blank throughout the
+    /// Apple sheet, so nothing here is required.
+    private var lineCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(
+                title: "Line",
+                subtitle: "Optional — non-Apple stock only",
+                symbol: "phone.fill"
+            )
+
+            LabeledContent("Phone Number") {
+                TextField("214-656-0281", text: $draft.phoneNumber)
+                    .multilineTextAlignment(.trailing)
+                    .phoneKeyboard()
+                    .onChange(of: draft.phoneNumber) { _, newValue in
+                        // Stored as bare digits so two records holding the same
+                        // line compare equal however either was typed.
+                        let digits = Phone.normalize(newValue)
+                        if digits != newValue { draft.phoneNumber = digits }
+                    }
+            }
+
+            if draft.hasLine {
+                Text(draft.formattedPhoneNumber)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
+            Divider()
+
+            LabeledContent("ICCID") {
+                TextField("SIM serial", text: $draft.iccid)
+                    .multilineTextAlignment(.trailing)
+                    .numericKeyboard()
+                    .onChange(of: draft.iccid) { _, newValue in
+                        let digits = Phone.normalizeICCID(newValue)
+                        if digits != newValue { draft.iccid = digits }
+                    }
+            }
+
+            if draft.status.isInService, draft.hasLine, !draft.hasSIM {
+                Label(
+                    "In service on a line with no SIM recorded — it can't be reconciled against a bill.",
+                    systemImage: DeviceIssue.missingSIM.symbol
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
+
+            Divider()
+
+            LabeledContent("Assigned To") {
+                TextField("Holder", text: $draft.assignedTo)
+                    .multilineTextAlignment(.trailing)
+            }
+
+            Toggle(isOn: $draft.isPrimary) {
+                Label("Primary line", systemImage: "star.fill")
+                    .font(.subheadline)
+            }
+            .tint(Theme.accent)
+
+            Divider()
+
+            LabeledContent("Second IMEI") {
+                TextField("Dual-SIM only", text: $draft.imei2)
+                    .multilineTextAlignment(.trailing)
+                    .numericKeyboard()
+                    .font(.system(.body, design: .monospaced))
+                    .onChange(of: draft.imei2) { _, newValue in
+                        let digits = String(newValue.filter(\.isNumber).prefix(15))
+                        if digits != newValue { draft.imei2 = digits }
+                    }
+            }
+
+            LabeledContent("Serial Number") {
+                TextField("Optional", text: $draft.serialNumber)
+                    .multilineTextAlignment(.trailing)
+                    .uppercaseInput()
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Reward
+
+    private var rewardCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(
+                title: "Reward",
+                subtitle: "\(claimGroupSize) units make one claim",
+                symbol: "gift.fill"
+            )
+
+            // Editing one unit's reward state here is deliberately allowed but
+            // secondary: a real claim moves four units at once, which is the
+            // Claims screen's job. This exists for correcting a single record.
+            FlowLayout(spacing: 8) {
+                ForEach(RewardState.allCases, id: \.self) { state in
+                    FilterChip(
+                        label: state.displayName,
+                        symbol: state.symbol,
+                        tint: state.tint,
+                        isOn: draft.rewardState == state
+                    ) {
+                        withAnimation(.snappy) {
+                            draft.rewardState = state
+                            if state == .free {
+                                // A unit that is free but still carries someone's
+                                // name would keep showing up in their claim group.
+                                draft.claimedBy = ""
+                                draft.claimReference = ""
+                                draft.claimedAt = nil
+                            } else if state == .claimed, draft.claimedAt == nil {
+                                draft.claimedAt = Date()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if draft.rewardState != .free {
+                Divider()
+
+                LabeledContent("Claimed By") {
+                    TextField("Holder", text: $draft.claimedBy)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                LabeledContent("Reference") {
+                    TextField("Claim reference", text: $draft.claimReference)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+
+            Divider()
+
+            Toggle(isOn: $draft.isNonUS) {
+                Label("Not a US-market unit", systemImage: "globe.badge.chevron.backward")
+                    .font(.subheadline)
+            }
+            .tint(.blue)
+
+            // Ineligibility wins over reward state, so say so plainly rather
+            // than letting the chips above imply the unit is still in play.
+            if draft.availability.isIneligible {
+                Label(draft.availability.detail, systemImage: draft.availability.symbol)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(draft.availability.tint)
             }
         }
         .cardSurface(padding: 18)

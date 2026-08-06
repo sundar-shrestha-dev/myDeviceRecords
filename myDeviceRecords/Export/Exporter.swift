@@ -97,9 +97,11 @@ enum Exporter {
     // MARK: CSV
 
     private static let csvColumns = [
-        "IMEI", "Model", "Status", "Capacity", "Finish", "Activation",
-        "Blacklist", "SIM Lock", "Condition", "Country", "Carrier",
-        "Notes", "Issues", "IMEI Valid", "Date Added",
+        "IMEI", "IMEI 2", "Serial", "Make", "Model", "Status", "Capacity", "Finish",
+        "Activation", "Blacklist", "SIM Lock", "Condition", "Country", "Carrier",
+        "Phone Number", "ICCID", "Assigned To", "Primary",
+        "Availability", "Reward State", "Claimed By", "Claim Reference", "Claimed At",
+        "Non-US", "Notes", "Issues", "IMEI Valid", "Date Added",
     ]
 
     static func csv(_ devices: [Device], index: InventoryIndex) -> String {
@@ -110,8 +112,14 @@ enum Exporter {
 
         for device in devices {
             let issues = index.issues(for: device).map(\.title).joined(separator: "; ")
-            let fields = [
+            // Explicitly typed: at this width the inference for a bare array
+            // literal of mixed ternaries and optionals gets expensive enough
+            // for the type-checker to give up on it.
+            let fields: [String] = [
                 device.imei,
+                device.imei2,
+                device.serialNumber,
+                device.make.displayName,
                 device.model.displayName,
                 device.status.displayName,
                 device.storage.displayName,
@@ -122,6 +130,18 @@ enum Exporter {
                 device.isUsed ? "Used" : "New",
                 device.displayCountry,
                 device.carrier,
+                // Formatted rather than raw: a spreadsheet reading a bare
+                // 10-digit string as a number drops the leading zero.
+                device.formattedPhoneNumber,
+                device.iccid,
+                device.assignedTo,
+                device.isPrimary ? "Yes" : "No",
+                device.availability.displayName,
+                device.rewardState.displayName,
+                device.claimedBy,
+                device.claimReference,
+                device.claimedAt.map(formatter.string(from:)) ?? "",
+                device.isNonUS ? "Yes" : "No",
                 device.remark,
                 issues,
                 IMEI.isValid(device.imei) ? "Yes" : "No",
@@ -150,6 +170,10 @@ enum Exporter {
         let imei: String
         let imeiFormatted: String
         let imeiValid: Bool
+        let imei2: String
+        let serialNumber: String
+        let make: String
+        let makeName: String
         let model: String
         let modelName: String
         let status: String
@@ -164,6 +188,18 @@ enum Exporter {
         let condition: String
         let country: String
         let carrier: String
+        let phoneNumber: String
+        let phoneFormatted: String
+        let iccid: String
+        let assignedTo: String
+        let isPrimary: Bool
+        let availability: String
+        let availabilityName: String
+        let rewardState: String
+        let claimedBy: String
+        let claimReference: String
+        let claimedAt: Date?
+        let isNonUS: Bool
         let notes: String
         let issues: [String]
         let dateAdded: Date
@@ -186,6 +222,10 @@ enum Exporter {
                     imei: device.imei,
                     imeiFormatted: device.formattedIMEI,
                     imeiValid: IMEI.isValid(device.imei),
+                    imei2: device.imei2,
+                    serialNumber: device.serialNumber,
+                    make: device.make.rawValue,
+                    makeName: device.make.displayName,
                     model: device.model.rawValue,
                     modelName: device.model.displayName,
                     status: device.status.rawValue,
@@ -200,6 +240,18 @@ enum Exporter {
                     condition: device.isUsed ? "used" : "new",
                     country: device.displayCountry,
                     carrier: device.carrier,
+                    phoneNumber: device.phoneNumber,
+                    phoneFormatted: device.formattedPhoneNumber,
+                    iccid: device.iccid,
+                    assignedTo: device.assignedTo,
+                    isPrimary: device.isPrimary,
+                    availability: device.availability.rawValue,
+                    availabilityName: device.availability.displayName,
+                    rewardState: device.rewardState.rawValue,
+                    claimedBy: device.claimedBy,
+                    claimReference: device.claimReference,
+                    claimedAt: device.claimedAt,
+                    isNonUS: device.isNonUS,
                     notes: device.remark,
                     issues: index.issues(for: device).map(\.rawValue),
                     dateAdded: device.dateAdded

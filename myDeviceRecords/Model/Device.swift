@@ -8,9 +8,32 @@
 
 import SwiftUI
 
+// MARK: - Tolerant decoding
+
+/// A wire enum that absorbs values it doesn't know about.
+///
+/// The server's vocabularies are CHECK-constrained but they do grow — a new
+/// handset ships and `model` gains a member. Without a fallback, one unknown
+/// string throws and takes the whole page of results down with it, which turns
+/// a cosmetic gap into an app that shows nothing at all.
+nonisolated protocol FallbackDecodable: RawRepresentable, Decodable where RawValue == String {
+    /// Used when the wire carries a value this build has never heard of.
+    static var decodingFallback: Self { get }
+}
+
+nonisolated extension FallbackDecodable {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? Self.decodingFallback
+    }
+}
+
+// MARK: - Record
+
 nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     var id: UUID = UUID()
     var imei: String
+    var make: DeviceMake
     var model: DeviceModel
     var activation: Activation
     var blacklist: BlacklistState
@@ -24,17 +47,64 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     var remark: String
     var dateAdded: Date
 
+    // MARK: Identity
+
+    /// Dual-SIM units record a second IMEI. Samsung sheets sometimes put the
+    /// serial in that column instead, which is why the two stay separate.
+    var imei2: String = ""
+    var serialNumber: String = ""
+
+    // MARK: Line assignment
+
+    /// Who is carrying the unit and on which number/SIM. Blank throughout the
+    /// Apple sheet; the whole point of the non-Apple sheet.
+    var phoneNumber: String = ""
+    var iccid: String = ""
+    var assignedTo: String = ""
+    var isPrimary: Bool = false
+
+    // MARK: Reward claim
+
+    /// Kept apart from `blacklist` and `isNonUS` so that a unit blacklisted
+    /// after the fact doesn't lose the record of the claim it was used for.
+    var rewardState: RewardState = .free
+    var claimedBy: String = ""
+    var claimReference: String = ""
+    var claimedAt: Date?
+
+    /// Market eligibility. An explicit flag rather than `country != "USA"`,
+    /// because a blank country means unrecorded, not foreign.
+    var isNonUS: Bool = false
+
+    var discoveredAt: Date?
+    var usedAt: Date?
+    var billingCycleAt: Date?
+
     enum CodingKeys: String, CodingKey {
-        case id, imei, model, activation, blacklist, storage, color, status
-        case country, carrier, remark
+        case id, imei, make, model, activation, blacklist, storage, color, status
+        case country, carrier, remark, iccid
         case isUsed = "is_used"
         case lock = "lock_state"
         case dateAdded = "date_added"
+        case imei2
+        case serialNumber = "serial_number"
+        case phoneNumber = "phone_number"
+        case assignedTo = "assigned_to"
+        case isPrimary = "is_primary"
+        case rewardState = "reward_state"
+        case claimedBy = "claimed_by"
+        case claimReference = "claim_reference"
+        case claimedAt = "claimed_at"
+        case isNonUS = "is_non_us"
+        case discoveredAt = "discovered_at"
+        case usedAt = "used_at"
+        case billingCycleAt = "billing_cycle_at"
     }
 
     static func blank() -> Device {
         Device(
             imei: "",
+            make: .apple,
             model: .iPhone17ProMax,
             activation: .active,
             blacklist: .clean,
@@ -50,6 +120,8 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
         )
     }
 
+    // MARK: Derived
+
     /// Last 6 of the IMEI — how units get referred to out loud.
     var shortIMEI: String { String(imei.suffix(6)) }
 
@@ -61,14 +133,64 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
              + "\(String(digits[8..<14])) \(digits[14])"
     }
 
-    var displayCountry: String {
-        country.trimmingCharacters(in: .whitespaces).isEmpty ? "Unknown" : country
+    var formattedIMEI2: String {
+        guard imei2.count == 15 else { return imei2 }
+        let digits = Array(imei2)
+        return "\(String(digits[0..<2])) \(String(digits[2..<8])) "
+             + "\(String(digits[8..<14])) \(digits[14])"
     }
 
-    /// Body for POST/PATCH. The server owns id and timestamps.
+    var displayCountry: String {
+        country.trimmed.isEmpty ? "Unknown" : country
+    }
+
+    var formattedPhoneNumber: String { Phone.formatDisplay(phoneNumber) }
+    var formattedICCID: String { Phone.formatICCID(iccid) }
+
+    var hasLine: Bool { !phoneNumber.trimmed.isEmpty }
+    var hasSIM: Bool { !iccid.trimmed.isEmpty }
+    var isAssigned: Bool { !assignedTo.trimmed.isEmpty }
+
+    var displayAssignee: String {
+        assignedTo.trimmed.isEmpty ? "Unassigned" : assignedTo
+    }
+
+    /// Which bucket this unit falls into. Derived, never stored — mirrors
+    /// `app/services/availability.py` including the order of the checks.
+    ///
+    /// Ineligibility wins, so a blacklisted unit can never read as available
+    /// however its reward state looks. Deriving it here rather than trusting
+    /// the server's copy keeps optimistic local edits honest.
+    var availability: Availability {
+        if blacklist == .blacklisted { return .blacklisted }
+        if isNonUS { return .nonUS }
+        if rewardState == .claimed { return .claimed }
+        if rewardState == .reserved { return .reserved }
+        return .free
+    }
+
+    /// Whether this unit can still be claimed against.
+    var isAvailable: Bool { availability == .free }
+
+    /// Identity of the claim this unit belongs to, or nil when it is free.
+    /// A person can hold more than one claim, so the reference is part of it.
+    var claimKey: ClaimKey? {
+        guard rewardState != .free else { return nil }
+        let holder = claimedBy.trimmed
+        let reference = claimReference.trimmed
+        if holder.isEmpty && reference.isEmpty {
+            // Reserved but attributed to nobody — surfaced as its own group so
+            // it can't quietly sit outside every total.
+            return ClaimKey(claimedBy: "Unattributed", claimReference: "")
+        }
+        return ClaimKey(claimedBy: holder, claimReference: reference)
+    }
+
+    /// Body for POST/PATCH. The server owns id and the computed fields.
     var writePayload: [String: Any] {
-        [
+        var payload: [String: Any] = [
             "imei": imei,
+            "make": make.rawValue,
             "model": model.rawValue,
             "activation": activation.rawValue,
             "blacklist": blacklist.rawValue,
@@ -80,10 +202,109 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
             "carrier": carrier,
             "remark": remark,
             "is_used": isUsed,
-            "date_added": ISO8601DateFormatter().string(from: dateAdded),
+            "date_added": Self.wireDate.string(from: dateAdded),
+            "imei2": imei2,
+            "serial_number": serialNumber,
+            "phone_number": phoneNumber,
+            "iccid": iccid,
+            "assigned_to": assignedTo,
+            "is_primary": isPrimary,
+            "reward_state": rewardState.rawValue,
+            "claimed_by": claimedBy,
+            "claim_reference": claimReference,
+            "is_non_us": isNonUS,
         ]
+
+        // Optional timestamps are omitted rather than sent as null: the PATCH
+        // body drops nulls server-side, so sending one would be a no-op that
+        // reads like an intentional clear.
+        if let claimedAt { payload["claimed_at"] = Self.wireDate.string(from: claimedAt) }
+        if let discoveredAt { payload["discovered_at"] = Self.wireDate.string(from: discoveredAt) }
+        if let usedAt { payload["used_at"] = Self.wireDate.string(from: usedAt) }
+        if let billingCycleAt {
+            payload["billing_cycle_at"] = Self.wireDate.string(from: billingCycleAt)
+        }
+
+        return payload
+    }
+
+    private static let wireDate = ISO8601DateFormatter()
+}
+
+// MARK: - Decoding
+
+// In an extension, not the main declaration: defining an initializer in the
+// body of a struct suppresses the memberwise `init`, which every call site
+// that builds a Device by hand depends on.
+nonisolated extension Device {
+    /// Decodes with every field added after 1.1 treated as optional.
+    ///
+    /// Two callers depend on this. The disk cache written by an older build has
+    /// none of these keys, and the synthesized decoder would reject the whole
+    /// file — silently, because `Persistence` swallows the error — costing the
+    /// user their offline inventory on upgrade. A server predating a field
+    /// would fail the same way. Absent means "not recorded", which is exactly
+    /// what the defaults say.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        // Fields that have always existed stay required: a record with no IMEI
+        // is broken, not merely old.
+        id = try container.decode(UUID.self, forKey: .id)
+        imei = try container.decode(String.self, forKey: .imei)
+        model = try container.decode(DeviceModel.self, forKey: .model)
+        activation = try container.decode(Activation.self, forKey: .activation)
+        blacklist = try container.decode(BlacklistState.self, forKey: .blacklist)
+        storage = try container.decode(StorageTier.self, forKey: .storage)
+        color = try container.decode(DeviceColor.self, forKey: .color)
+        country = try container.decode(String.self, forKey: .country)
+        isUsed = try container.decode(Bool.self, forKey: .isUsed)
+        lock = try container.decode(LockState.self, forKey: .lock)
+        status = try container.decode(DeviceStatus.self, forKey: .status)
+        carrier = try container.decode(String.self, forKey: .carrier)
+        remark = try container.decode(String.self, forKey: .remark)
+        dateAdded = try container.decode(Date.self, forKey: .dateAdded)
+
+        // Falls back to the model's own manufacturer, which is what a record
+        // written before `make` existed effectively meant.
+        make = try container.decodeIfPresent(DeviceMake.self, forKey: .make) ?? model.make
+
+        imei2 = try container.decodeIfPresent(String.self, forKey: .imei2) ?? ""
+        serialNumber = try container.decodeIfPresent(String.self, forKey: .serialNumber) ?? ""
+        phoneNumber = try container.decodeIfPresent(String.self, forKey: .phoneNumber) ?? ""
+        iccid = try container.decodeIfPresent(String.self, forKey: .iccid) ?? ""
+        assignedTo = try container.decodeIfPresent(String.self, forKey: .assignedTo) ?? ""
+        isPrimary = try container.decodeIfPresent(Bool.self, forKey: .isPrimary) ?? false
+
+        rewardState = try container.decodeIfPresent(RewardState.self, forKey: .rewardState) ?? .free
+        claimedBy = try container.decodeIfPresent(String.self, forKey: .claimedBy) ?? ""
+        claimReference = try container.decodeIfPresent(String.self, forKey: .claimReference) ?? ""
+        claimedAt = try container.decodeIfPresent(Date.self, forKey: .claimedAt)
+        isNonUS = try container.decodeIfPresent(Bool.self, forKey: .isNonUS) ?? false
+
+        discoveredAt = try container.decodeIfPresent(Date.self, forKey: .discoveredAt)
+        usedAt = try container.decodeIfPresent(Date.self, forKey: .usedAt)
+        billingCycleAt = try container.decodeIfPresent(Date.self, forKey: .billingCycleAt)
     }
 }
+
+// MARK: - Claim identity
+
+/// Identifies one person's reward claim. A person can hold more than one, so
+/// the reference is part of the identity.
+nonisolated struct ClaimKey: Hashable, Sendable {
+    let claimedBy: String
+    let claimReference: String
+
+    var displayName: String {
+        claimReference.isEmpty ? claimedBy : "\(claimedBy) · \(claimReference)"
+    }
+}
+
+/// How many units a single reward claim normally consumes. Not enforced — a
+/// group that misses it is reported, because both a short group and an
+/// oversized one mean something needs looking at.
+nonisolated let claimGroupSize = 4
 
 // MARK: - Facet protocol
 
@@ -99,15 +320,83 @@ extension DeviceFacet {
     var id: String { rawValue }
 }
 
+// MARK: - Make
+
+/// Manufacturer. Stored alongside the model rather than derived from it: the
+/// inventory now carries units whose model text is only ever "other", and a
+/// Samsung "other" and an Apple "other" are not the same thing to count.
+nonisolated enum DeviceMake: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                             FallbackDecodable {
+    case apple = "apple"
+    case samsung = "samsung"
+    case google = "google"
+    case motorola = "motorola"
+    case other = "other"
+
+    static var decodingFallback: DeviceMake { .other }
+
+    var displayName: String {
+        switch self {
+        case .apple: "Apple"
+        case .samsung: "Samsung"
+        case .google: "Google"
+        case .motorola: "Motorola"
+        case .other: "Other"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .apple: "apple.logo"
+        case .samsung, .google, .motorola: "candybarphone"
+        case .other: "questionmark.square.dashed"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .apple: Theme.accent
+        case .samsung: Color(red: 0.05, green: 0.28, blue: 0.63)
+        case .google: Color(red: 0.92, green: 0.34, blue: 0.24)
+        case .motorola: Color(red: 0.35, green: 0.55, blue: 0.85)
+        case .other: .secondary
+        }
+    }
+
+    var isApple: Bool { self == .apple }
+
+    static func parse(_ raw: String) -> DeviceMake {
+        let squashed = raw.trimmed.lowercased().replacingOccurrences(of: " ", with: "")
+        if let exact = DeviceMake(rawValue: squashed) { return exact }
+        if squashed.contains("apple") || squashed.contains("iphone") || squashed.contains("ipad") {
+            return .apple
+        }
+        if squashed.contains("samsung") || squashed.contains("galaxy") { return .samsung }
+        if squashed.contains("google") || squashed.contains("pixel") { return .google }
+        if squashed.contains("motorola") || squashed.contains("moto") { return .motorola }
+        return .other
+    }
+}
+
 // MARK: - Model
 
-nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                              FallbackDecodable {
     case iPhone17ProMax = "iphone_17_pro_max"
     case iPhone17Pro    = "iphone_17_pro"
     case iPhone17Air    = "iphone_17_air"
     case iPadProM5      = "ipad_pro_m5"
     case iPadPro11M5    = "ipad_pro_11_m5"
+    case galaxyS25Ultra = "galaxy_s25_ultra"
+    case galaxyS25Plus  = "galaxy_s25_plus"
+    case galaxyS25      = "galaxy_s25"
+    case galaxyZFold    = "galaxy_z_fold"
+    case galaxyZFlip    = "galaxy_z_flip"
+    case pixel10Pro     = "pixel_10_pro"
+    case pixel10        = "pixel_10"
     case other          = "other"
+
+    static var decodingFallback: DeviceModel { .other }
 
     var displayName: String {
         switch self {
@@ -116,6 +405,13 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPhone17Air:    "iPhone Air"
         case .iPadProM5:      "iPad Pro 13″ M5"
         case .iPadPro11M5:    "iPad Pro 11″ M5"
+        case .galaxyS25Ultra: "Galaxy S25 Ultra"
+        case .galaxyS25Plus:  "Galaxy S25+"
+        case .galaxyS25:      "Galaxy S25"
+        case .galaxyZFold:    "Galaxy Z Fold"
+        case .galaxyZFlip:    "Galaxy Z Flip"
+        case .pixel10Pro:     "Pixel 10 Pro"
+        case .pixel10:        "Pixel 10"
         case .other:          "Other"
         }
     }
@@ -127,17 +423,66 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPhone17Air:    "Air"
         case .iPadProM5:      "iPad Pro"
         case .iPadPro11M5:    "iPad 11″"
+        case .galaxyS25Ultra: "S25 Ultra"
+        case .galaxyS25Plus:  "S25+"
+        case .galaxyS25:      "S25"
+        case .galaxyZFold:    "Z Fold"
+        case .galaxyZFlip:    "Z Flip"
+        case .pixel10Pro:     "P10 Pro"
+        case .pixel10:        "P10"
         case .other:          "Other"
         }
     }
 
-    var symbol: String { isTablet ? "ipad.landscape" : "iphone.gen3" }
-    var isTablet: Bool { self == .iPadProM5 || self == .iPadPro11M5 }
-    var tint: Color { isTablet ? .teal : Theme.accent }
+    var symbol: String {
+        if isTablet { return "ipad.landscape" }
+        if isFoldable { return "iphone.gen1.badge.plus" }
+        return make.isApple ? "iphone.gen3" : "candybarphone"
+    }
 
-    /// Normalizes the shorthand used in the source spreadsheet.
+    var isTablet: Bool { self == .iPadProM5 || self == .iPadPro11M5 }
+    var isFoldable: Bool { self == .galaxyZFold || self == .galaxyZFlip }
+
+    var tint: Color { isTablet ? .teal : make.tint }
+
+    /// The manufacturer this model belongs to. Only a default —
+    /// `Device.make` is what counts, because `other` covers every maker.
+    var make: DeviceMake {
+        switch self {
+        case .iPhone17ProMax, .iPhone17Pro, .iPhone17Air, .iPadProM5, .iPadPro11M5: .apple
+        case .galaxyS25Ultra, .galaxyS25Plus, .galaxyS25, .galaxyZFold, .galaxyZFlip: .samsung
+        case .pixel10Pro, .pixel10: .google
+        case .other: .other
+        }
+    }
+
+    /// Whether the Apple-specific finish vocabulary applies.
+    var usesAppleFinishes: Bool { make.isApple }
+
+    /// Normalizes the shorthand used in the source spreadsheets.
+    ///
+    /// Non-Apple is checked first: the Apple branches match on loose
+    /// substrings ("air", "pro") that also occur in other makers' names.
     static func parse(_ raw: String) -> DeviceModel {
-        let squashed = raw.trimmed.lowercased().replacingOccurrences(of: " ", with: "")
+        let cleaned = raw.trimmed.lowercased()
+        let squashed = cleaned
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+
+        if let exact = DeviceModel(rawValue: cleaned.replacingOccurrences(of: " ", with: "_")) {
+            return exact
+        }
+
+        if squashed.contains("fold") { return .galaxyZFold }
+        if squashed.contains("flip") { return .galaxyZFlip }
+        if squashed.contains("pixel10pro") { return .pixel10Pro }
+        if squashed.contains("pixel10") { return .pixel10 }
+        if squashed.contains("s25") {
+            if squashed.contains("ultra") { return .galaxyS25Ultra }
+            if squashed.contains("plus") || cleaned.contains("+") { return .galaxyS25Plus }
+            return .galaxyS25
+        }
+
         if squashed.contains("ipadpro11") { return .iPadPro11M5 }
         if squashed.contains("ipadpro") { return .iPadProM5 }
         if squashed.contains("air") { return .iPhone17Air }
@@ -149,9 +494,12 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
 
 // MARK: - Activation
 
-nonisolated enum Activation: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum Activation: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                             FallbackDecodable {
     case active = "active"
     case nonActive = "non_active"
+
+    static var decodingFallback: Activation { .active }
 
     var displayName: String { self == .active ? "Active" : "Non-Active" }
     var symbol: String { self == .active ? "checkmark.seal.fill" : "moon.zzz.fill" }
@@ -164,15 +512,22 @@ nonisolated enum Activation: String, Codable, CaseIterable, Hashable, DeviceFace
 
 // MARK: - Blacklist
 
-nonisolated enum BlacklistState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum BlacklistState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                                 FallbackDecodable {
     case clean = "clean"
     case blacklisted = "blacklisted"
+    /// An IMEI-check verdict in its own right: the unit was claimed on a prior
+    /// insurance or carrier account. Not blacklisted today, but not clean.
+    case previouslyClaimed = "previously_claimed"
     case unknown = "unknown"
+
+    static var decodingFallback: BlacklistState { .unknown }
 
     var displayName: String {
         switch self {
         case .clean: "Clean"
         case .blacklisted: "Blacklisted"
+        case .previouslyClaimed: "Previously Claimed"
         case .unknown: "Unverified"
         }
     }
@@ -181,6 +536,7 @@ nonisolated enum BlacklistState: String, Codable, CaseIterable, Hashable, Device
         switch self {
         case .clean: "checkmark.shield.fill"
         case .blacklisted: "exclamationmark.octagon.fill"
+        case .previouslyClaimed: "clock.badge.exclamationmark.fill"
         case .unknown: "questionmark.circle.fill"
         }
     }
@@ -189,39 +545,54 @@ nonisolated enum BlacklistState: String, Codable, CaseIterable, Hashable, Device
         switch self {
         case .clean: .green
         case .blacklisted: .red
+        case .previouslyClaimed: .orange
         case .unknown: .orange
         }
     }
 
     static func parse(_ raw: String) -> BlacklistState {
-        switch raw.trimmed.lowercased() {
-        case "clean": .clean
-        case "blacklisted": .blacklisted
-        default: .unknown
-        }
+        let squashed = raw.trimmed.lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        if squashed.contains("blacklist") { return .blacklisted }
+        if squashed.contains("claim") { return .previouslyClaimed }
+        if squashed == "clean" { return .clean }
+        return .unknown
     }
 }
 
 // MARK: - Storage
 
-nonisolated enum StorageTier: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum StorageTier: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                              FallbackDecodable {
+    case gb128 = "gb_128"
     case gb256 = "gb_256"
     case gb512 = "gb_512"
     case tb1   = "tb_1"
     case tb2   = "tb_2"
+    /// Recorded rather than guessed: half the non-Apple sheet leaves capacity
+    /// blank, and silently calling those 256 GB invents inventory.
+    case unknown = "unknown"
+
+    static var decodingFallback: StorageTier { .unknown }
 
     var displayName: String {
         switch self {
+        case .gb128: "128 GB"
         case .gb256: "256 GB"
         case .gb512: "512 GB"
         case .tb1: "1 TB"
         case .tb2: "2 TB"
+        case .unknown: "Unknown"
         }
     }
 
-    /// Sorts by capacity rather than alphabetically.
+    /// Sorts by capacity rather than alphabetically. Unknown sorts first at 0 —
+    /// it is an absence, not a small drive.
     var gigabytes: Int {
         switch self {
+        case .unknown: 0
+        case .gb128: 128
         case .gb256: 256
         case .gb512: 512
         case .tb1: 1024
@@ -229,26 +600,35 @@ nonisolated enum StorageTier: String, Codable, CaseIterable, Hashable, DeviceFac
         }
     }
 
-    var symbol: String { "internaldrive.fill" }
-    var tint: Color { .indigo }
+    var symbol: String { self == .unknown ? "questionmark.folder.fill" : "internaldrive.fill" }
+    var tint: Color { self == .unknown ? .secondary : .indigo }
 
     static func parse(_ raw: String) -> StorageTier {
         switch raw.trimmed.lowercased().replacingOccurrences(of: " ", with: "") {
+        case "128gb": .gb128
+        case "256gb": .gb256
         case "512gb": .gb512
-        case "1tb": .tb1
+        case "1tb", "1024gb": .tb1
         case "2tb": .tb2
-        default: .gb256
+        default: .unknown
         }
     }
 }
 
 // MARK: - Colour
 
-nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                              FallbackDecodable {
     case blue = "blue"
     case orange = "orange"
     case silver = "silver"
     case spaceBlack = "space_black"
+    case titanium = "titanium"
+    /// Non-Apple sheets don't record a finish at all, so "not stated" has to be
+    /// representable. Guessing here would show up as a real count.
+    case unknown = "unknown"
+
+    static var decodingFallback: DeviceColor { .unknown }
 
     var displayName: String {
         switch self {
@@ -256,10 +636,12 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         case .orange: "Cosmic Orange"
         case .silver: "Silver"
         case .spaceBlack: "Space Black"
+        case .titanium: "Titanium"
+        case .unknown: "Unknown"
         }
     }
 
-    var symbol: String { "paintpalette.fill" }
+    var symbol: String { self == .unknown ? "paintpalette" : "paintpalette.fill" }
 
     /// Steel rather than true silver — a near-white swatch disappears against
     /// a light card.
@@ -269,25 +651,36 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         case .orange: Color(red: 0.94, green: 0.47, blue: 0.16)
         case .silver: Color(red: 0.58, green: 0.62, blue: 0.68)
         case .spaceBlack: Color(red: 0.17, green: 0.17, blue: 0.19)
+        case .titanium: Color(red: 0.72, green: 0.70, blue: 0.66)
+        case .unknown: Color.secondary
         }
     }
 
     /// The source sheet writes Space Black as both "SBLK" and "Space Black".
     static func parse(_ raw: String) -> DeviceColor {
-        switch raw.trimmed.lowercased() {
-        case "sblk", "space black", "spaceblack", "black": .spaceBlack
-        case "orange", "cosmic orange": .orange
-        case "silver": .silver
-        default: .blue
+        let cleaned = raw.trimmed.lowercased()
+        switch cleaned {
+        case "sblk", "space black", "spaceblack", "black": return .spaceBlack
+        default: break
         }
+        if cleaned.contains("titanium") { return .titanium }
+        if cleaned.contains("orange") { return .orange }
+        if cleaned.contains("silver") || cleaned.contains("gray") || cleaned.contains("grey") {
+            return .silver
+        }
+        if cleaned.contains("blue") { return .blue }
+        return .unknown
     }
 }
 
 // MARK: - Lock
 
-nonisolated enum LockState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum LockState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                            FallbackDecodable {
     case unlocked = "unlocked"
     case locked = "locked"
+
+    static var decodingFallback: LockState { .unlocked }
 
     var displayName: String { self == .locked ? "Locked" : "Unlocked" }
     var symbol: String { self == .locked ? "lock.fill" : "lock.open.fill" }
@@ -298,9 +691,142 @@ nonisolated enum LockState: String, Codable, CaseIterable, Hashable, DeviceFacet
     }
 }
 
+// MARK: - Reward state
+
+/// Where a unit stands in the reward-claim process.
+///
+/// Deliberately independent of `blacklist` and `isNonUS`: a unit can be
+/// blacklisted *after* its reward was claimed, and collapsing that into one
+/// overloaded status field would make the claim un-auditable.
+nonisolated enum RewardState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                              FallbackDecodable {
+    case free = "free"
+    case reserved = "reserved"
+    case claimed = "claimed"
+
+    static var decodingFallback: RewardState { .free }
+
+    var displayName: String {
+        switch self {
+        case .free: "Free"
+        case .reserved: "Reserved"
+        case .claimed: "Claimed"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .free: "circle.dashed"
+        case .reserved: "bookmark.fill"
+        case .claimed: "checkmark.seal.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .free: .green
+        case .reserved: .orange
+        case .claimed: .purple
+        }
+    }
+
+    /// The verb for moving a unit *into* this state, for buttons.
+    var actionLabel: String {
+        switch self {
+        case .free: "Release"
+        case .reserved: "Reserve"
+        case .claimed: "Mark Claimed"
+        }
+    }
+
+    static func parse(_ raw: String) -> RewardState {
+        let squashed = raw.trimmed.lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        if squashed.contains("claim") || squashed == "used" { return .claimed }
+        if squashed.contains("reserv") || squashed.contains("hold") { return .reserved }
+        return .free
+    }
+}
+
+// MARK: - Availability
+
+/// The bucket a unit falls into. Derived on read, never stored.
+///
+/// Ineligibility wins over reward state, so a blacklisted unit can never show
+/// up as available however its reward state reads. The declaration order is
+/// the order the checks run in, and the order the tabs appear in.
+nonisolated enum Availability: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                               FallbackDecodable {
+    case free = "free"
+    case reserved = "reserved"
+    case claimed = "claimed"
+    case blacklisted = "blacklisted"
+    case nonUS = "non_us"
+
+    static var decodingFallback: Availability { .free }
+
+    var displayName: String {
+        switch self {
+        case .free: "Available"
+        case .reserved: "Reserved"
+        case .claimed: "Claimed"
+        case .blacklisted: "Blacklisted"
+        case .nonUS: "Non-US"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .free: "Free"
+        case .reserved: "Reserved"
+        case .claimed: "Claimed"
+        case .blacklisted: "Blacklisted"
+        case .nonUS: "Non-US"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .free: "checkmark.circle.fill"
+        case .reserved: "bookmark.fill"
+        case .claimed: "checkmark.seal.fill"
+        case .blacklisted: "exclamationmark.octagon.fill"
+        case .nonUS: "globe.badge.chevron.backward"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .free: .green
+        case .reserved: .orange
+        case .claimed: .purple
+        case .blacklisted: .red
+        case .nonUS: .blue
+        }
+    }
+
+    /// Whether a unit in this bucket can still be claimed against.
+    var isAvailable: Bool { self == .free }
+
+    /// Out of the running entirely — not merely spoken for.
+    var isIneligible: Bool { self == .blacklisted || self == .nonUS }
+
+    var detail: String {
+        switch self {
+        case .free: "Available to claim against."
+        case .reserved: "Set aside for a claim that hasn't been submitted."
+        case .claimed: "Its reward has already been claimed."
+        case .blacklisted: "Reported blacklisted — cannot be used."
+        case .nonUS: "Not a US-market unit — not eligible."
+        }
+    }
+}
+
 // MARK: - Pipeline status
 
-nonisolated enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
+                               FallbackDecodable {
     case notInstalled   = "not_installed"
     case inProgress     = "in_progress"
     case installed      = "installed"
@@ -308,6 +834,8 @@ nonisolated enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFa
     case claimedATT     = "claimed_att"
     case claimedVerizon = "claimed_verizon"
     case blacklisted    = "blacklisted"
+
+    static var decodingFallback: DeviceStatus { .notInstalled }
 
     var displayName: String {
         switch self {
@@ -358,6 +886,10 @@ nonisolated enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFa
     var isClaimed: Bool {
         self == .claimedTMobile || self == .claimedATT || self == .claimedVerizon
     }
+
+    /// A unit out in the field on a live line, and so one that ought to have a
+    /// SIM recorded against it.
+    var isInService: Bool { self == .installed || isClaimed }
 
     /// Position in the fulfillment funnel — orders charts and group sections.
     var stage: Int {

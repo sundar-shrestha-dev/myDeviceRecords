@@ -25,6 +25,10 @@ struct InventoryIndex: Sendable {
     /// IMEIs appearing on more than one record.
     let duplicateIMEIs: Set<String>
 
+    /// Lines assigned to more than one unit. Blank numbers are excluded —
+    /// "no line" is not a collision, and most of the Apple sheet has none.
+    let duplicatePhoneNumbers: Set<String>
+
     /// Flags per record, worst-first.
     let issues: [UUID: [DeviceIssue]]
 
@@ -42,18 +46,37 @@ struct InventoryIndex: Sendable {
     let usedCount: Int
     let notInstalledCount: Int
 
+    // Fleet composition. Non-Apple units carry a line and a holder, which the
+    // Apple sheet never recorded, so those get their own headline numbers.
+    let appleCount: Int
+    let nonAppleCount: Int
+    let assignedCount: Int
+    let withLineCount: Int
+    let withSIMCount: Int
+
     /// Distinct countries present, sorted — powers the country facet without a
     /// second scan.
     let countries: [String]
 
+    /// Distinct holders present, sorted. Free text on the server, so this is
+    /// the only source of truth for the facet.
+    let assignees: [String]
+
     // Facet tallies for the dashboard charts.
     let byStatus: [DeviceStatus: Int]
+    let byMake: [DeviceMake: Int]
     let byModel: [DeviceModel: Int]
     let byStorage: [StorageTier: Int]
     let byColor: [DeviceColor: Int]
     let byCountry: [String: Int]
     let byActivation: [Activation: Int]
+    let byAvailability: [Availability: Int]
+    let byRewardState: [RewardState: Int]
+    let byAssignee: [String: Int]
     let issueCounts: [DeviceIssue: Int]
+
+    /// Reward claims grouped by the person they belong to, attention first.
+    let claimGroups: [ClaimGroup]
 
     // MARK: Build
 
@@ -61,12 +84,20 @@ struct InventoryIndex: Sendable {
         self.devices = devices
         self.total = devices.count
 
-        // Pass 1 — IMEI frequency, needed before any record can be judged.
+        // Pass 1 — cross-row frequencies, needed before any record can be
+        // judged. A duplicate is a property of the set, not of a record.
         var imeiFrequency: [String: Int] = [:]
+        var numberFrequency: [String: Int] = [:]
         imeiFrequency.reserveCapacity(devices.count)
-        for device in devices { imeiFrequency[device.imei, default: 0] += 1 }
+        for device in devices {
+            imeiFrequency[device.imei, default: 0] += 1
+            let number = device.phoneNumber.trimmed
+            if !number.isEmpty { numberFrequency[number, default: 0] += 1 }
+        }
         let duplicates = Set(imeiFrequency.lazy.filter { $0.value > 1 }.map(\.key))
+        let duplicateNumbers = Set(numberFrequency.lazy.filter { $0.value > 1 }.map(\.key))
         self.duplicateIMEIs = duplicates
+        self.duplicatePhoneNumbers = duplicateNumbers
 
         // Pass 2 — everything else, in one sweep.
         var haystacks: [UUID: String] = [:]
@@ -76,13 +107,18 @@ struct InventoryIndex: Sendable {
 
         var active = 0, available = 0, claimed = 0, installed = 0
         var blacklisted = 0, locked = 0, used = 0, notInstalled = 0
+        var apple = 0, assigned = 0, withLine = 0, withSIM = 0
 
         var statusTally: [DeviceStatus: Int] = [:]
+        var makeTally: [DeviceMake: Int] = [:]
         var modelTally: [DeviceModel: Int] = [:]
         var storageTally: [StorageTier: Int] = [:]
         var colorTally: [DeviceColor: Int] = [:]
         var countryTally: [String: Int] = [:]
         var activationTally: [Activation: Int] = [:]
+        var availabilityTally: [Availability: Int] = [:]
+        var rewardTally: [RewardState: Int] = [:]
+        var assigneeTally: [String: Int] = [:]
         var issueTally: [DeviceIssue: Int] = [:]
 
         haystacks.reserveCapacity(devices.count)
@@ -91,7 +127,11 @@ struct InventoryIndex: Sendable {
         for device in devices {
             haystacks[device.id] = Self.haystack(for: device)
 
-            let found = Self.issues(for: device, duplicates: duplicates)
+            let found = Self.issues(
+                for: device,
+                duplicateIMEIs: duplicates,
+                duplicateNumbers: duplicateNumbers
+            )
             if !found.isEmpty {
                 issues[device.id] = found
                 flagged.insert(device.id)
@@ -112,12 +152,23 @@ struct InventoryIndex: Sendable {
             if device.lock == .locked { locked += 1 }
             if device.isUsed { used += 1 }
 
+            if device.make == .apple { apple += 1 }
+            if device.isAssigned {
+                assigned += 1
+                assigneeTally[device.assignedTo.trimmed, default: 0] += 1
+            }
+            if device.hasLine { withLine += 1 }
+            if device.hasSIM { withSIM += 1 }
+
             statusTally[device.status, default: 0] += 1
+            makeTally[device.make, default: 0] += 1
             modelTally[device.model, default: 0] += 1
             storageTally[device.storage, default: 0] += 1
             colorTally[device.color, default: 0] += 1
             countryTally[device.displayCountry, default: 0] += 1
             activationTally[device.activation, default: 0] += 1
+            availabilityTally[device.availability, default: 0] += 1
+            rewardTally[device.rewardState, default: 0] += 1
         }
 
         self.haystacks = haystacks
@@ -133,14 +184,27 @@ struct InventoryIndex: Sendable {
         self.usedCount = used
         self.notInstalledCount = notInstalled
 
+        self.appleCount = apple
+        self.nonAppleCount = devices.count - apple
+        self.assignedCount = assigned
+        self.withLineCount = withLine
+        self.withSIMCount = withSIM
+
         self.byStatus = statusTally
+        self.byMake = makeTally
         self.byModel = modelTally
         self.byStorage = storageTally
         self.byColor = colorTally
         self.byCountry = countryTally
         self.byActivation = activationTally
+        self.byAvailability = availabilityTally
+        self.byRewardState = rewardTally
+        self.byAssignee = assigneeTally
         self.issueCounts = issueTally
         self.countries = countryTally.keys.sorted()
+        self.assignees = assigneeTally.keys.sorted { $0.lowercased() < $1.lowercased() }
+
+        self.claimGroups = ClaimGroup.build(from: devices)
 
         // Penalty is divided by the record count so the score measures the
         // *rate* of problems rather than the raw volume — 3 bad records out of
@@ -158,7 +222,16 @@ struct InventoryIndex: Sendable {
     func isFlagged(_ device: Device) -> Bool { flaggedIDs.contains(device.id) }
     func haystack(for device: Device) -> String { haystacks[device.id] ?? "" }
 
+    func count(of bucket: Availability) -> Int { byAvailability[bucket] ?? 0 }
+
     var flaggedCount: Int { flaggedIDs.count }
+
+    /// Units still free to be claimed against — the headline reward number.
+    var freeCount: Int { count(of: .free) }
+    var reservedCount: Int { count(of: .reserved) }
+    var rewardClaimedCount: Int { count(of: .claimed) }
+    /// Out of the running entirely: blacklisted or not a US-market unit.
+    var ineligibleCount: Int { count(of: .blacklisted) + count(of: .nonUS) }
 
     /// Share of stock that has moved past intake.
     var deploymentRate: Double {
@@ -188,14 +261,54 @@ struct InventoryIndex: Sendable {
             .sorted { ($0.issue.severity, $0.count) > ($1.issue.severity, $1.count) }
     }
 
+    /// Colliding rows grouped by the IMEI they share, so they can be compared.
+    var duplicateIMEIGroups: [(value: String, devices: [Device])] {
+        group(by: \.imei, within: duplicateIMEIs)
+    }
+
+    /// Lines billed against more than one handset — either a stale record or a
+    /// genuine double-provision, and both need a human.
+    var duplicateNumberGroups: [(value: String, devices: [Device])] {
+        group(by: \.phoneNumber, within: duplicatePhoneNumbers)
+            .map { (Phone.formatDisplay($0.value), $0.devices) }
+    }
+
+    private func group(
+        by field: KeyPath<Device, String>,
+        within values: Set<String>
+    ) -> [(value: String, devices: [Device])] {
+        var buckets: [String: [Device]] = [:]
+        for device in devices where values.contains(device[keyPath: field]) {
+            buckets[device[keyPath: field], default: []].append(device)
+        }
+        return buckets
+            .map { (value: $0.key, devices: $0.value) }
+            .sorted { ($0.devices.count, $1.value) > ($1.devices.count, $0.value) }
+    }
+
+    /// Claim groups that need a human, in the order they should be worked.
+    var claimGroupsNeedingAttention: [ClaimGroup] {
+        claimGroups.filter(\.needsAttention)
+    }
+
     // MARK: Derivation
 
     private static func haystack(for device: Device) -> String {
-        // Includes both the raw and formatted IMEI so "35 168774" matches what
-        // the user actually sees on screen, not just the stored digits.
+        // Includes both the raw and formatted forms of the IMEI and the phone
+        // number so "35 168774" and "214-656" match what the user actually
+        // sees on screen, not just the stored digits.
         [
             device.imei,
             device.formattedIMEI,
+            device.imei2,
+            device.serialNumber,
+            device.phoneNumber,
+            device.formattedPhoneNumber,
+            device.iccid,
+            device.assignedTo,
+            device.claimedBy,
+            device.claimReference,
+            device.make.displayName,
             device.model.displayName,
             device.model.shortName,
             device.status.displayName,
@@ -206,21 +319,41 @@ struct InventoryIndex: Sendable {
             device.remark,
             device.lock.displayName,
             device.activation.displayName,
+            device.availability.displayName,
+            device.rewardState.displayName,
             device.isUsed ? "used" : "new",
+            device.isNonUS ? "non-us" : "",
         ]
         .joined(separator: " ")
         .lowercased()
     }
 
-    private static func issues(for device: Device, duplicates: Set<String>) -> [DeviceIssue] {
+    /// Mirrors app/services/issues.py, including the order of the checks.
+    private static func issues(
+        for device: Device,
+        duplicateIMEIs: Set<String>,
+        duplicateNumbers: Set<String>
+    ) -> [DeviceIssue] {
         var found: [DeviceIssue] = []
 
-        if duplicates.contains(device.imei) { found.append(.duplicateIMEI) }
+        if duplicateIMEIs.contains(device.imei) { found.append(.duplicateIMEI) }
         if !IMEI.isValid(device.imei) { found.append(.invalidIMEI) }
         if device.blacklist == .blacklisted { found.append(.blacklisted) }
+        if device.blacklist == .previouslyClaimed { found.append(.previouslyClaimed) }
         if device.blacklist == .unknown { found.append(.unverified) }
 
-        let remark = device.remark.lowercased()
+        let number = device.phoneNumber.trimmed
+        if !number.isEmpty, duplicateNumbers.contains(number) {
+            found.append(.duplicatePhoneNumber)
+        }
+
+        // A unit in the field on a live line but with no SIM on file can't be
+        // reconciled against a carrier bill.
+        if device.status.isInService, !number.isEmpty, !device.hasSIM {
+            found.append(.missingSIM)
+        }
+
+        let remark = device.remark.lowercased().replacingOccurrences(of: " !", with: "")
         if remark.contains("do not use") || remark.contains("donotuse") || remark.contains("do-not-use") {
             found.append(.doNotUse)
         }

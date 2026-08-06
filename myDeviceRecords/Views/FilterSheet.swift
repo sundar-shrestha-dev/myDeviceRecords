@@ -19,6 +19,20 @@ struct FilterSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    // Availability leads: it is the derived bucket the reward
+                    // pipeline turns on, and the question asked most often.
+                    section("Availability", symbol: "checkmark.circle.fill") {
+                        facetChips(Availability.allCases, selection: $store.query.availabilities) {
+                            ($0.displayName, $0.symbol, $0.tint, index.count(of: $0))
+                        }
+                    }
+
+                    section("Manufacturer", symbol: "building.2.fill") {
+                        facetChips(DeviceMake.allCases, selection: $store.query.makes) {
+                            ($0.displayName, $0.symbol, $0.tint, index.byMake[$0] ?? 0)
+                        }
+                    }
+
                     section("Model", symbol: "iphone.gen3") {
                         facetChips(DeviceModel.allCases, selection: $store.query.models) {
                             ($0.shortName, $0.symbol, $0.tint, index.byModel[$0] ?? 0)
@@ -79,6 +93,74 @@ struct FilterSheet: View {
                         }
                     }
 
+                    section("Line", symbol: "phone.fill") {
+                        FlowLayout(spacing: 8) {
+                            ForEach(PresenceFilter.allCases) { option in
+                                FilterChip(
+                                    label: option.label(present: "Has line", absent: "No line"),
+                                    count: option == .present ? index.withLineCount
+                                         : option == .absent ? index.total - index.withLineCount
+                                         : index.total,
+                                    tint: .pink,
+                                    isOn: store.query.line == option
+                                ) {
+                                    store.query.line = option
+                                }
+                            }
+                        }
+                    }
+
+                    section("SIM on file", symbol: "simcard.fill") {
+                        FlowLayout(spacing: 8) {
+                            ForEach(PresenceFilter.allCases) { option in
+                                FilterChip(
+                                    label: option.label(present: "Has SIM", absent: "No SIM"),
+                                    count: option == .present ? index.withSIMCount
+                                         : option == .absent ? index.total - index.withSIMCount
+                                         : index.total,
+                                    tint: .teal,
+                                    isOn: store.query.sim == option
+                                ) {
+                                    store.query.sim = option
+                                }
+                            }
+                        }
+                    }
+
+                    section("Market", symbol: "globe.americas.fill") {
+                        FlowLayout(spacing: 8) {
+                            ForEach(MarketFilter.allCases) { option in
+                                let nonUS = index.count(of: .nonUS)
+                                FilterChip(
+                                    label: option.displayName,
+                                    count: option == .nonUS ? nonUS
+                                         : option == .us ? index.total - nonUS : index.total,
+                                    tint: .blue,
+                                    isOn: store.query.market == option
+                                ) {
+                                    store.query.market = option
+                                }
+                            }
+                        }
+                    }
+
+                    if !index.assignees.isEmpty {
+                        section("Assigned To", symbol: "person.fill") {
+                            FlowLayout(spacing: 8) {
+                                ForEach(index.assignees, id: \.self) { holder in
+                                    FilterChip(
+                                        label: holder,
+                                        count: index.byAssignee[holder] ?? 0,
+                                        tint: Theme.accent,
+                                        isOn: store.query.assignees.contains(holder)
+                                    ) {
+                                        toggle(holder, in: &store.query.assignees)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if !index.countries.isEmpty {
                         section("Country", symbol: "globe") {
                             FlowLayout(spacing: 8) {
@@ -111,11 +193,24 @@ struct FilterSheet: View {
                         }
                     }
 
-                    Toggle(isOn: $store.query.onlyFlagged) {
-                        Label("Only records with a flag", systemImage: "exclamationmark.triangle.fill")
+                    VStack(spacing: 12) {
+                        Toggle(isOn: $store.query.onlyFlagged) {
+                            Label(
+                                "Only records with a flag",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
                             .font(.subheadline.weight(.medium))
+                        }
+                        .tint(.orange)
+
+                        Divider()
+
+                        Toggle(isOn: $store.query.onlyPrimary) {
+                            Label("Only primary lines", systemImage: "star.fill")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .tint(Theme.accent)
                     }
-                    .tint(.orange)
                     .cardSurface(cornerRadius: 16, padding: 14)
                 }
                 .padding(20)

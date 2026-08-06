@@ -45,6 +45,8 @@ struct DashboardView: View {
                     SyncBanner()
                     heroCard
                     statGrid
+                    rewardCard
+                    if index.nonAppleCount > 0 { fleetCard }
                     fulfillmentCard
                     modelMixCard
                     capacityCard
@@ -159,6 +161,10 @@ struct DashboardView: View {
                      tint: .mint, caption: "carrier-active") {
                 jump { $0.activations = [.active] }
             }
+            StatTile(title: "Free to Claim", value: index.freeCount, symbol: "gift.fill",
+                     tint: .green, caption: "eligible & unspoken for") {
+                jump { $0.availabilities = [.free] }
+            }
             StatTile(title: "Available", value: index.availableCount, symbol: "shippingbox.fill",
                      tint: Theme.accent, caption: "clean & uninstalled") {
                 jump { $0.statuses = [.notInstalled]; $0.blacklists = [.clean] }
@@ -172,6 +178,154 @@ struct DashboardView: View {
                 jump { $0.onlyFlagged = true }
             }
         }
+    }
+
+    // MARK: - Reward pipeline
+
+    /// Where the stock stands against reward claims. Distinct from the
+    /// fulfillment funnel above: a unit can be fully installed and still be
+    /// free to claim against, or blacklisted and still carry a spent claim.
+    private var rewardCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(
+                title: "Reward Pipeline",
+                subtitle: "\(claimGroupSize) units make one claim",
+                symbol: "gift.fill"
+            )
+
+            HStack(spacing: 10) {
+                ForEach(Availability.allCases) { bucket in
+                    let count = index.count(of: bucket)
+                    Button {
+                        jump { $0.availabilities = [bucket] }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: bucket.symbol)
+                                .font(.subheadline)
+                                .foregroundStyle(bucket.tint)
+                            Text("\(count)")
+                                .metricFont(22)
+                                .contentTransition(.numericText(value: Double(count)))
+                            Text(bucket.shortName)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            MeterBar(
+                value: appeared ? Double(index.freeCount) / Double(max(index.total, 1)) : 0,
+                tint: .green
+            )
+
+            Text("\(index.freeCount) of \(index.total) units are still free to claim against")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            if !index.claimGroupsNeedingAttention.isEmpty {
+                let count = index.claimGroupsNeedingAttention.count
+                Label(
+                    "\(count) claim\(count == 1 ? "" : "s") need\(count == 1 ? "s" : "") attention",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.orange)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Fleet composition
+
+    /// Only shown once non-Apple stock exists — on an Apple-only inventory
+    /// every number here is either the total or zero.
+    private var fleetCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Fleet", subtitle: "Tap to filter", symbol: "building.2.fill")
+
+            ForEach(DeviceMake.allCases) { make in
+                let count = index.byMake[make] ?? 0
+                if count > 0 {
+                    Button {
+                        jump { $0.makes = [make] }
+                    } label: {
+                        VStack(spacing: 6) {
+                            HStack {
+                                Label(make.displayName, systemImage: make.symbol)
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                Text("\(count)")
+                                    .font(.subheadline.weight(.bold))
+                                    .monospacedDigit()
+                            }
+                            MeterBar(
+                                value: appeared ? Double(count) / Double(max(index.total, 1)) : 0,
+                                tint: make.tint
+                            )
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button {
+                    jump { $0.line = .present }
+                } label: {
+                    fleetStat(
+                        value: index.withLineCount, label: "With a line", symbol: "phone.fill",
+                        tint: .pink
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    jump { $0.sim = .present }
+                } label: {
+                    fleetStat(
+                        value: index.withSIMCount, label: "SIM on file", symbol: "simcard.fill",
+                        tint: .teal
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    jump { $0.groupBy = .assignee }
+                } label: {
+                    fleetStat(
+                        value: index.assignedCount, label: "Assigned", symbol: "person.fill",
+                        tint: Theme.accent
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    private func fleetStat(value: Int, label: String, symbol: String, tint: Color) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.subheadline).foregroundStyle(tint)
+            Text("\(value)")
+                .metricFont(22)
+                .contentTransition(.numericText(value: Double(value)))
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(.rect)
     }
 
     // MARK: - Fulfillment
@@ -308,8 +462,11 @@ struct DashboardView: View {
     private var finishCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader(title: "Finishes", subtitle: "Tap to filter", symbol: "paintpalette.fill")
+            // Only finishes actually present: the vocabulary grew to six with
+            // the non-Apple stock, and six fixed columns crush on an iPhone.
+            let present = DeviceColor.allCases.filter { (index.byColor[$0] ?? 0) > 0 }
             HStack(spacing: 10) {
-                ForEach(DeviceColor.allCases) { color in
+                ForEach(present) { color in
                     let count = index.byColor[color] ?? 0
                     Button {
                         jump { $0.colors = [color] }

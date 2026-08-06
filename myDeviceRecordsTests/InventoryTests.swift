@@ -15,6 +15,7 @@ import Testing
 
 private func makeDevice(
     imei: String = "351687741460108",
+    make: DeviceMake? = nil,
     model: DeviceModel = .iPhone17ProMax,
     status: DeviceStatus = .notInstalled,
     storage: StorageTier = .gb256,
@@ -26,13 +27,24 @@ private func makeDevice(
     carrier: String = "",
     remark: String = "",
     used: Bool = false,
+    phone: String = "",
+    iccid: String = "",
+    assignedTo: String = "",
+    primary: Bool = false,
+    reward: RewardState = .free,
+    claimedBy: String = "",
+    claimReference: String = "",
+    nonUS: Bool = false,
     daysAgo: Double = 0
 ) -> Device {
     Device(
-        imei: imei, model: model, activation: activation, blacklist: blacklist,
-        storage: storage, color: color, country: country, isUsed: used,
-        lock: lock, status: status, carrier: carrier, remark: remark,
-        dateAdded: Date(timeIntervalSince1970: 1_700_000_000 - daysAgo * 86_400)
+        imei: imei, make: make ?? model.make, model: model, activation: activation,
+        blacklist: blacklist, storage: storage, color: color, country: country,
+        isUsed: used, lock: lock, status: status, carrier: carrier, remark: remark,
+        dateAdded: Date(timeIntervalSince1970: 1_700_000_000 - daysAgo * 86_400),
+        phoneNumber: phone, iccid: iccid, assignedTo: assignedTo, isPrimary: primary,
+        rewardState: reward, claimedBy: claimedBy, claimReference: claimReference,
+        isNonUS: nonUS
     )
 }
 
@@ -132,6 +144,38 @@ struct WireFormatTests {
         #expect(device.status == .claimedATT)
         #expect(device.isUsed)
         #expect(device.storage == .tb2)
+    }
+
+    @Test("A record cached by an older build still decodes")
+    func decodesPreUpgradeCache() throws {
+        // Exactly what 1.1 wrote to inventory.json: none of the line or reward
+        // keys exist. The synthesized decoder rejects the whole file over a
+        // single missing key, and Persistence swallows the error with `try?`,
+        // so getting this wrong silently costs the user their offline cache on
+        // upgrade rather than failing loudly.
+        let json = """
+        [{
+          "model": "ipad_pro_m5", "activation": "active", "blacklist": "clean",
+          "storage": "tb_2", "color": "space_black", "lock_state": "unlocked",
+          "status": "installed", "country": "USA", "carrier": "", "remark": "",
+          "is_used": false, "id": "7AE4F459-F3E7-4F12-A763-DA3A45F510C0",
+          "imei": "351205742569858", "date_added": "2026-07-31T22:12:00Z"
+        }]
+        """.data(using: .utf8)!
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let devices = try decoder.decode([Device].self, from: json)
+
+        #expect(devices.count == 1)
+        let device = try #require(devices.first)
+        // `make` was never written, so it falls back to the model's own maker.
+        #expect(device.make == .apple)
+        #expect(device.phoneNumber.isEmpty)
+        #expect(device.rewardState == .free)
+        #expect(device.availability == .free)
+        #expect(!device.isNonUS)
+        #expect(device.claimedAt == nil)
     }
 
     @Test("Write payload uses snake_case keys and omits server-owned fields")
@@ -464,7 +508,7 @@ struct ExportTests {
         let csv = Exporter.csv(index.devices, index: index)
         let lines = csv.split(separator: "\r\n")
         #expect(lines.count == 3)
-        #expect(lines[0].hasPrefix("IMEI,Model,Status"))
+        #expect(lines[0].hasPrefix("IMEI,IMEI 2,Serial,Make,Model,Status"))
     }
 
     @Test("CSV quotes commas and doubles embedded quotes")
@@ -489,6 +533,509 @@ struct ExportTests {
         let name = Exporter.filename(format: .csv, scope: .flagged)
         #expect(name.hasPrefix("device-records-flagged-"))
         #expect(name.hasSuffix(".csv"))
+    }
+}
+
+// MARK: - Availability
+
+@Suite("Availability")
+struct AvailabilityTests {
+
+    @Test("Derives the bucket from blacklist, market, and reward state")
+    func buckets() {
+        #expect(makeDevice().availability == .free)
+        #expect(makeDevice(reward: .reserved).availability == .reserved)
+        #expect(makeDevice(reward: .claimed).availability == .claimed)
+        #expect(makeDevice(blacklist: .blacklisted).availability == .blacklisted)
+        #expect(makeDevice(nonUS: true).availability == .nonUS)
+    }
+
+    @Test("Ineligibility wins over reward state")
+    func ineligibilityWins() {
+        // A unit blacklisted *after* its reward was claimed must never read as
+        // claimable again — and its reward history has to survive underneath,
+        // or the claim stops being auditable.
+        let blacklisted = makeDevice(blacklist: .blacklisted, reward: .claimed, claimedBy: "R")
+        #expect(blacklisted.availability == .blacklisted)
+        #expect(blacklisted.rewardState == .claimed)
+        #expect(blacklisted.claimedBy == "R")
+
+        // Blacklist is checked before market, so a unit that is both reads as
+        // blacklisted — the more serious of the two.
+        let both = makeDevice(blacklist: .blacklisted, nonUS: true)
+        #expect(both.availability == .blacklisted)
+    }
+
+    @Test("Only free counts as available")
+    func onlyFreeIsAvailable() {
+        #expect(makeDevice().isAvailable)
+        #expect(!makeDevice(reward: .reserved).isAvailable)
+        #expect(Availability.blacklisted.isIneligible)
+        #expect(Availability.nonUS.isIneligible)
+        #expect(!Availability.reserved.isIneligible)
+    }
+
+    @Test("Index tallies every bucket, including empty ones")
+    func tally() {
+        let index = InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108"),
+            makeDevice(imei: "357431264701539", reward: .claimed, claimedBy: "R"),
+            makeDevice(imei: "355190204867956", blacklist: .blacklisted),
+        ])
+        #expect(index.freeCount == 1)
+        #expect(index.rewardClaimedCount == 1)
+        #expect(index.reservedCount == 0)
+        #expect(index.ineligibleCount == 1)
+    }
+}
+
+// MARK: - Claim groups
+
+@Suite("Claim groups")
+struct ClaimGroupTests {
+
+    private func claim(_ imei: String, holder: String, reference: String,
+                       state: RewardState = .claimed,
+                       blacklist: BlacklistState = .clean) -> Device {
+        makeDevice(imei: imei, blacklist: blacklist, reward: state,
+                   claimedBy: holder, claimReference: reference)
+    }
+
+    @Test("Free units belong to no group")
+    func freeExcluded() {
+        let groups = ClaimGroup.build(from: [makeDevice(), makeDevice(imei: "2")])
+        #expect(groups.isEmpty)
+    }
+
+    @Test("A person's two claims stay apart via the reference")
+    func referenceIsPartOfIdentity() {
+        let groups = ClaimGroup.build(from: [
+            claim("1", holder: "R", reference: "TM-1"),
+            claim("2", holder: "R", reference: "TM-2"),
+        ])
+        #expect(groups.count == 2)
+    }
+
+    @Test("A complete group of four reports no note")
+    func completeGroup() {
+        let groups = ClaimGroup.build(from: (1...4).map {
+            claim("\($0)", holder: "R", reference: "TM-1")
+        })
+        #expect(groups.count == 1)
+        #expect(groups[0].size == 4)
+        #expect(groups[0].isComplete)
+        #expect(groups[0].note.isEmpty)
+        #expect(!groups[0].needsAttention)
+    }
+
+    @Test("Short and oversized groups are both reported")
+    func wrongSize() {
+        let short = ClaimGroup.build(from: (1...3).map {
+            claim("\($0)", holder: "R", reference: "TM-1")
+        })
+        #expect(short[0].note == "Needs 1 more to reach 4")
+
+        let over = ClaimGroup.build(from: (1...5).map {
+            claim("\($0)", holder: "R", reference: "TM-1")
+        })
+        #expect(over[0].note.contains("5 units"))
+    }
+
+    @Test("A unit that went blacklisted after the fact blocks its group")
+    func blockedBeatsSize() {
+        // The group still looks like four, but it isn't — and that has to
+        // outrank the size note, which would otherwise say nothing at all.
+        var devices = (1...3).map { claim("\($0)", holder: "R", reference: "TM-1") }
+        devices.append(claim("4", holder: "R", reference: "TM-1", blacklist: .blacklisted))
+
+        let groups = ClaimGroup.build(from: devices)
+        #expect(groups[0].size == 4)
+        #expect(groups[0].isComplete)
+        #expect(groups[0].blocked.count == 1)
+        #expect(groups[0].note == "1 unit in this claim can no longer be used")
+    }
+
+    @Test("Reserved-but-unattributed units get their own group")
+    func unattributed() {
+        let groups = ClaimGroup.build(from: [
+            makeDevice(imei: "1", reward: .reserved)
+        ])
+        #expect(groups.count == 1)
+        #expect(groups[0].claimedBy == "Unattributed")
+    }
+
+    @Test("A group is claimed only when every unit in it is")
+    func groupState() {
+        let mixed = ClaimGroup.build(from: [
+            claim("1", holder: "R", reference: "TM-1", state: .claimed),
+            claim("2", holder: "R", reference: "TM-1", state: .reserved),
+        ])
+        #expect(mixed[0].state == .reserved)
+    }
+
+    @Test("Groups needing attention sort first")
+    func ordering() {
+        var devices = (1...4).map { claim("a\($0)", holder: "A", reference: "TM-1") }
+        devices += (1...3).map { claim("z\($0)", holder: "Z", reference: "TM-2") }
+
+        let groups = ClaimGroup.build(from: devices)
+        #expect(groups.first?.claimedBy == "Z")
+    }
+}
+
+// MARK: - Line assignment
+
+@Suite("Line assignment")
+struct LineTests {
+
+    @Test("Numbers normalize to bare digits so duplicates compare equal")
+    func normalization() {
+        #expect(Phone.normalize("+1 (214) 656-0281") == "2146560281")
+        #expect(Phone.normalize("214-656-0281") == "2146560281")
+        #expect(Phone.normalize("12146560281") == "2146560281")
+        // An 11-digit number not starting with 1 is not a US country code.
+        #expect(Phone.normalize("22146560281") == "22146560281")
+    }
+
+    @Test("Formats a 10-digit US number, leaves anything else alone")
+    func formatting() {
+        #expect(Phone.formatDisplay("2146560281") == "214-656-0281")
+        #expect(Phone.formatDisplay("12146560281") == "214-656-0281")
+        #expect(Phone.formatDisplay("12345") == "12345")
+    }
+
+    @Test("A line on two units is flagged on both")
+    func duplicateLines() {
+        let index = InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108", phone: "2146560281"),
+            makeDevice(imei: "357431264701539", phone: "2146560281"),
+            makeDevice(imei: "355190204867956", phone: "9725204786"),
+        ])
+        #expect(index.duplicatePhoneNumbers == ["2146560281"])
+        #expect(index.issueCounts[.duplicatePhoneNumber] == 2)
+        #expect(index.duplicateNumberGroups.count == 1)
+        #expect(index.duplicateNumberGroups[0].value == "214-656-0281")
+    }
+
+    @Test("Blank numbers are not a collision")
+    func blankIsNotDuplicate() {
+        // Most of the Apple sheet has no line at all; treating that as a
+        // collision would flag the entire inventory.
+        let index = InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108"),
+            makeDevice(imei: "357431264701539"),
+        ])
+        #expect(index.duplicatePhoneNumbers.isEmpty)
+        #expect(index.issueCounts[.duplicatePhoneNumber] == nil)
+    }
+
+    @Test("A live line with no SIM on file is flagged")
+    func missingSIM() {
+        let index = InventoryIndex(devices: [
+            // In service on a line, no ICCID — cannot be reconciled to a bill.
+            makeDevice(imei: "351687741460108", status: .installed, phone: "2146560281"),
+            // In service with a SIM recorded — fine.
+            makeDevice(imei: "357431264701539", status: .installed,
+                       phone: "9725204786", iccid: "8901260123456789012"),
+            // Not in service, so no SIM is expected.
+            makeDevice(imei: "355190204867956", status: .notInstalled, phone: "3099433200"),
+        ])
+        #expect(index.issueCounts[.missingSIM] == 1)
+    }
+
+    @Test("Previously-claimed is its own verdict, not blacklisted")
+    func previouslyClaimed() {
+        let device = makeDevice(blacklist: .previouslyClaimed)
+        let index = InventoryIndex(devices: [device])
+        #expect(index.issues(for: device).contains(.previouslyClaimed))
+        // Not blacklisted today, so it stays claimable.
+        #expect(device.availability == .free)
+    }
+}
+
+// MARK: - Non-Apple stock
+
+@Suite("Non-Apple stock")
+struct NonAppleTests {
+
+    @Test("Parses non-Apple models ahead of the loose Apple matches")
+    func modelParsing() {
+        // "air" and "pro" occur in other makers' names, so the non-Apple
+        // branches have to run first.
+        #expect(DeviceModel.parse("Galaxy S25 Ultra") == .galaxyS25Ultra)
+        #expect(DeviceModel.parse("Galaxy S25+") == .galaxyS25Plus)
+        #expect(DeviceModel.parse("Galaxy S25") == .galaxyS25)
+        #expect(DeviceModel.parse("Z Fold 6") == .galaxyZFold)
+        #expect(DeviceModel.parse("Pixel 10 Pro") == .pixel10Pro)
+        #expect(DeviceModel.parse("Pixel 10") == .pixel10)
+    }
+
+    @Test("Make parses from free text and follows the model by default")
+    func makeParsing() {
+        #expect(DeviceMake.parse("Samsung") == .samsung)
+        #expect(DeviceMake.parse("galaxy") == .samsung)
+        #expect(DeviceMake.parse("Pixel") == .google)
+        #expect(DeviceMake.parse("moto") == .motorola)
+        #expect(DeviceMake.parse("") == .other)
+        #expect(DeviceModel.galaxyZFlip.make == .samsung)
+        #expect(DeviceModel.iPadProM5.make == .apple)
+        #expect(DeviceModel.other.make == .other)
+    }
+
+    @Test("Unknown capacity and finish are representable rather than guessed")
+    func unknownIsNotAGuess() {
+        // Half the non-Apple sheet leaves these blank; defaulting to 256 GB or
+        // a colour would invent inventory that isn't there.
+        #expect(StorageTier.parse("") == .unknown)
+        #expect(StorageTier.parse("128GB") == .gb128)
+        #expect(DeviceColor.parse("") == .unknown)
+        #expect(DeviceColor.parse("Titanium") == .titanium)
+        #expect(StorageTier.unknown.gigabytes == 0)
+    }
+
+    @Test("An unrecognized wire value falls back instead of failing the decode")
+    func toleratesUnknownWireValues() throws {
+        // One unknown string must not take down the whole page of results.
+        let json = """
+        {
+          "make": "nothing-like-this", "model": "future_phone_99",
+          "activation": "active", "blacklist": "clean", "storage": "pb_1",
+          "color": "chartreuse", "lock_state": "unlocked", "status": "installed",
+          "country": "USA", "carrier": "", "remark": "", "is_used": false,
+          "id": "7AE4F459-F3E7-4F12-A763-DA3A45F510C0",
+          "imei": "351205742569858",
+          "date_added": "2026-07-31T22:12:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let device = try decoder.decode(Device.self, from: json)
+        #expect(device.make == .other)
+        #expect(device.model == .other)
+        #expect(device.storage == .unknown)
+        #expect(device.color == .unknown)
+        // The values it did understand still land correctly.
+        #expect(device.status == .installed)
+    }
+
+    @Test("New fields survive a decode and a write payload round-trip")
+    func newFieldsOnTheWire() throws {
+        let json = """
+        {
+          "make": "samsung", "model": "galaxy_s25_ultra", "activation": "active",
+          "blacklist": "clean", "storage": "gb_512", "color": "unknown",
+          "lock_state": "unlocked", "status": "installed", "country": "USA",
+          "carrier": "T-Mobile", "remark": "", "is_used": false,
+          "id": "7AE4F459-F3E7-4F12-A763-DA3A45F510C0",
+          "imei": "351205742569858", "imei2": "351205742569866",
+          "serial_number": "R5CY54T6VRK",
+          "phone_number": "2146560281", "iccid": "8901260123456789012",
+          "assigned_to": "R. Adhikari", "is_primary": true,
+          "reward_state": "claimed", "claimed_by": "R. Adhikari",
+          "claim_reference": "TM-4417", "is_non_us": false,
+          "date_added": "2026-07-31T22:12:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let device = try decoder.decode(Device.self, from: json)
+
+        #expect(device.make == .samsung)
+        #expect(device.phoneNumber == "2146560281")
+        #expect(device.formattedPhoneNumber == "214-656-0281")
+        #expect(device.assignedTo == "R. Adhikari")
+        #expect(device.isPrimary)
+        #expect(device.rewardState == .claimed)
+        #expect(device.availability == .claimed)
+        #expect(device.serialNumber == "R5CY54T6VRK")
+
+        let payload = device.writePayload
+        #expect(payload["make"] as? String == "samsung")
+        #expect(payload["phone_number"] as? String == "2146560281")
+        #expect(payload["assigned_to"] as? String == "R. Adhikari")
+        #expect(payload["reward_state"] as? String == "claimed")
+        #expect(payload["is_primary"] as? Bool == true)
+        // Absent optional timestamps are omitted, not sent as null — the PATCH
+        // body drops nulls server-side, so a null would be a confusing no-op.
+        #expect(payload["claimed_at"] == nil)
+    }
+
+    @Test("Reads the non-Apple sheet layout")
+    func nonAppleCSV() {
+        let csv = """
+        IMEI,Make,Model,Number,ICCID,User,Primary,Used,Non US\r
+        351687741460108,Samsung,Galaxy S25 Ultra,214-656-0281,8901260123456789012,R. Adhikari,*,Yes,No\r
+        357431264701539,Google,Pixel 10,,,S. Thapa,,No,Yes\r
+        """
+        let devices = CSVReader.devices(from: csv)
+        #expect(devices.count == 2)
+
+        #expect(devices[0].make == .samsung)
+        #expect(devices[0].model == .galaxyS25Ultra)
+        #expect(devices[0].phoneNumber == "2146560281")
+        #expect(devices[0].isPrimary)
+        // A holder plus a "Used" mark is how the sheet records a spent claim.
+        #expect(devices[0].rewardState == .claimed)
+        #expect(devices[0].claimedBy == "R. Adhikari")
+
+        #expect(devices[1].make == .google)
+        #expect(devices[1].isNonUS)
+        #expect(!devices[1].isPrimary)
+        #expect(devices[1].rewardState == .free)
+        // Unclaimed units carry no attribution, so they can't drift into
+        // somebody's claim group.
+        #expect(devices[1].claimedBy.isEmpty)
+    }
+}
+
+// MARK: - New query facets
+
+@Suite("Reward and line filters")
+struct RewardFilterTests {
+
+    private var index: InventoryIndex {
+        InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108", model: .galaxyS25Ultra,
+                       phone: "2146560281", iccid: "8901260123456789012",
+                       assignedTo: "R. Adhikari", primary: true,
+                       reward: .claimed, claimedBy: "R. Adhikari", claimReference: "TM-1"),
+            makeDevice(imei: "357431264701539", model: .pixel10,
+                       phone: "9725204786", assignedTo: "S. Thapa", reward: .reserved,
+                       claimedBy: "S. Thapa", claimReference: "TM-2"),
+            makeDevice(imei: "355190204867956", model: .iPhone17ProMax, nonUS: true),
+            makeDevice(imei: "353621718999143", model: .iPhone17ProMax),
+        ])
+    }
+
+    @Test("Availability facet selects the derived bucket")
+    func availabilityFacet() {
+        var query = DeviceQuery()
+        query.availabilities = [.free]
+        #expect(QueryEngine.run(query, on: index).total == 1)
+
+        query.availabilities = [.claimed, .reserved]
+        #expect(QueryEngine.run(query, on: index).total == 2)
+
+        query.availabilities = [.nonUS]
+        #expect(QueryEngine.run(query, on: index).total == 1)
+    }
+
+    @Test("Make facet separates Apple from the rest")
+    func makeFacet() {
+        var query = DeviceQuery()
+        query.makes = [.apple]
+        #expect(QueryEngine.run(query, on: index).total == 2)
+        query.makes = [.samsung, .google]
+        #expect(QueryEngine.run(query, on: index).total == 2)
+    }
+
+    @Test("Line and SIM presence filter independently")
+    func presenceFilters() {
+        var query = DeviceQuery()
+        query.line = .present
+        #expect(QueryEngine.run(query, on: index).total == 2)
+        query.line = .absent
+        #expect(QueryEngine.run(query, on: index).total == 2)
+
+        query = DeviceQuery()
+        query.sim = .present
+        #expect(QueryEngine.run(query, on: index).total == 1)
+    }
+
+    @Test("Market filter uses the flag, not the country text")
+    func marketFilter() {
+        var query = DeviceQuery()
+        query.market = .nonUS
+        #expect(QueryEngine.run(query, on: index).total == 1)
+        query.market = .us
+        #expect(QueryEngine.run(query, on: index).total == 3)
+    }
+
+    @Test("Primary-only narrows to the marked line")
+    func primaryOnly() {
+        var query = DeviceQuery()
+        query.onlyPrimary = true
+        #expect(QueryEngine.run(query, on: index).total == 1)
+    }
+
+    @Test("Assignee facet matches the holder exactly")
+    func assigneeFacet() {
+        var query = DeviceQuery()
+        query.assignees = ["R. Adhikari"]
+        #expect(QueryEngine.run(query, on: index).total == 1)
+        #expect(index.assignees == ["R. Adhikari", "S. Thapa"])
+    }
+
+    @Test("Scoped search reaches the new fields")
+    func scopedSearch() {
+        var query = DeviceQuery()
+        // Separators the user types are stripped before comparing, so the
+        // stored digits still match.
+        query.searchText = "phone:214-656"
+        #expect(QueryEngine.run(query, on: index).total == 1)
+
+        query.searchText = "assigned:thapa"
+        #expect(QueryEngine.run(query, on: index).total == 1)
+
+        query.searchText = "claim:tm-1"
+        #expect(QueryEngine.run(query, on: index).total == 1)
+
+        query.searchText = "make:samsung"
+        #expect(QueryEngine.run(query, on: index).total == 1)
+    }
+
+    @Test("Grouping by claim keeps unclaimed units in their own section, last")
+    func claimGrouping() {
+        var query = DeviceQuery()
+        query.groupBy = .claim
+        let groups = QueryEngine.run(query, on: index).groups
+        #expect(groups.count == 3)
+        #expect(groups.last?.title == "No Claim")
+        #expect(groups.last?.count == 2)
+    }
+
+    @Test("Grouping by holder pins Unassigned to the bottom")
+    func assigneeGrouping() {
+        var query = DeviceQuery()
+        query.groupBy = .assignee
+        let titles = QueryEngine.run(query, on: index).groups.map(\.title)
+        #expect(titles.last == "Unassigned")
+    }
+
+    @Test("Availability sort runs free through ineligible")
+    func availabilitySort() {
+        var query = DeviceQuery()
+        query.sort = .availability
+        query.sortAscending = true
+        let first = QueryEngine.run(query, on: index).allDevices.first
+        #expect(first?.availability == .free)
+    }
+
+    @Test("Unassigned sorts last, not first")
+    func assigneeSort() {
+        var query = DeviceQuery()
+        query.sort = .assignee
+        query.sortAscending = true
+        #expect(QueryEngine.run(query, on: index).allDevices.first?.assignedTo == "R. Adhikari")
+    }
+
+    @Test("New facets count toward the filter badge")
+    func filterCount() {
+        var query = DeviceQuery()
+        query.availabilities = [.free]
+        query.makes = [.samsung]
+        query.line = .present
+        query.market = .us
+        query.onlyPrimary = true
+        #expect(query.activeFilterCount == 5)
+
+        query.clearFilters()
+        #expect(!query.hasFilters)
+        #expect(query.line == .any)
+        #expect(query.market == .any)
     }
 }
 

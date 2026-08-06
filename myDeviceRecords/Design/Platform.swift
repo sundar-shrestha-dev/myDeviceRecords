@@ -145,6 +145,18 @@ extension View {
         #endif
     }
 
+    /// Phone pad for line entry. Distinct from `numericKeyboard` so the field
+    /// still accepts the separators people naturally type; they are stripped
+    /// on the way into the record.
+    @ViewBuilder
+    func phoneKeyboard() -> some View {
+        #if os(iOS)
+        keyboardType(.phonePad)
+        #else
+        self
+        #endif
+    }
+
     @ViewBuilder
     func urlKeyboard() -> some View {
         #if os(iOS)

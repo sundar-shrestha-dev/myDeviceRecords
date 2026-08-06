@@ -16,7 +16,16 @@ struct InventoryView: View {
     @State private var showingFilters = false
     @State private var showingExport = false
     @State private var deleteCandidate: Device?
-    @State private var selection: Device?
+
+    /// Multi-select for reward claims. A claim moves four units at once, so
+    /// picking them one call at a time is exactly what this avoids.
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var showingClaimSheet = false
+
+    private var selectedDevices: [Device] {
+        store.devices.filter { selectedIDs.contains($0.id) }
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -64,13 +73,16 @@ struct InventoryView: View {
                 .ambientBackground()
                 .animation(.snappy(duration: 0.28), value: results.groups.map(\.id))
 
-                addButton
+                if !isSelecting { addButton }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting { selectionBar }
             }
             .navigationTitle("Inventory")
             .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
             .inventorySearchable(
                 text: $store.query.searchText,
-                prompt: "IMEI, model, carrier, note — or status:installed"
+                prompt: "IMEI, phone, holder, note — or status:installed"
             )
             .searchSuggestions { searchSuggestions }
             .toolbar { toolbarContent }
@@ -79,6 +91,15 @@ struct InventoryView: View {
             }
             .sheet(isPresented: $showingExport) {
                 ExportSheet().macSheetFrame(minWidth: 460, minHeight: 520)
+            }
+            .sheet(isPresented: $showingClaimSheet) {
+                ClaimSheet(devices: selectedDevices) {
+                    withAnimation(.snappy) {
+                        isSelecting = false
+                        selectedIDs = []
+                    }
+                }
+                .macSheetFrame(minWidth: 460, minHeight: 560)
             }
             .confirmationDialog(
                 "Delete this unit?",
@@ -100,7 +121,49 @@ struct InventoryView: View {
 
     // MARK: - Rows
 
+    @ViewBuilder
     private func row(_ device: Device) -> some View {
+        if isSelecting {
+            selectableRow(device)
+        } else {
+            navigableRow(device)
+        }
+    }
+
+    /// In selection mode the row stops being a link — tapping it picks the
+    /// unit instead of navigating away mid-claim.
+    private func selectableRow(_ device: Device) -> some View {
+        let isPicked = selectedIDs.contains(device.id)
+        // Ineligible units can never be claimed against, and the server
+        // refuses the whole set if one is included, so they can't be picked.
+        let isSelectable = !device.availability.isIneligible
+
+        return Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                if isPicked { selectedIDs.remove(device.id) } else { selectedIDs.insert(device.id) }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isPicked ? Theme.accent : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                DeviceRow(
+                    device: device,
+                    issues: store.issues(for: device),
+                    highlight: store.query.searchText
+                )
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isSelectable)
+        .opacity(isSelectable ? 1 : 0.45)
+        .listRowBackground(Color.secondaryGroupedBackground)
+        .sensoryFeedback(.selection, trigger: isPicked)
+    }
+
+    private func navigableRow(_ device: Device) -> some View {
         NavigationLink(value: device) {
             DeviceRow(
                 device: device,
@@ -138,6 +201,19 @@ struct InventoryView: View {
             Button("Copy IMEI", systemImage: "doc.on.doc") {
                 Pasteboard.copy(device.imei)
             }
+            if device.hasLine {
+                Button("Copy Phone Number", systemImage: "phone") {
+                    Pasteboard.copy(device.formattedPhoneNumber)
+                }
+            }
+            Divider()
+            Button("Select for a Claim", systemImage: "checkmark.circle") {
+                withAnimation(.snappy) {
+                    isSelecting = true
+                    selectedIDs = [device.id]
+                }
+            }
+            .disabled(device.availability.isIneligible)
             Divider()
             if auth.isAdmin {
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -218,6 +294,83 @@ struct InventoryView: View {
         }
     }
 
+    // MARK: - Selection
+
+    private var selectionBar: some View {
+        let count = selectedIDs.count
+        let isExpectedSize = count == claimGroupSize
+
+        return VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Text("\(count) selected")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(count)))
+
+                // A claim normally takes exactly four. This is a nudge, not a
+                // rule — the server accepts any size, and an unusual claim is
+                // reported rather than blocked.
+                if count > 0, !isExpectedSize {
+                    Text(count < claimGroupSize
+                         ? "· \(claimGroupSize - count) short of a claim"
+                         : "· \(count - claimGroupSize) over a claim")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
+                Spacer(minLength: 0)
+
+                Button("Done") {
+                    withAnimation(.snappy) {
+                        isSelecting = false
+                        selectedIDs = []
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    showingClaimSheet = true
+                } label: {
+                    Label("Claim", systemImage: "gift.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Theme.brandGradient, in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.4 : 1)
+
+                Button {
+                    Task {
+                        let released = selectedDevices
+                        if await store.setRewardState(.free, for: released) {
+                            withAnimation(.snappy) {
+                                isSelecting = false
+                                selectedIDs = []
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Release", systemImage: "arrow.uturn.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.secondary.opacity(0.15), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.4 : 1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
     // MARK: - Quick filters
 
     private var quickFilters: some View {
@@ -235,6 +388,19 @@ struct InventoryView: View {
                 }
 
                 FilterChip(
+                    label: "Free to Claim",
+                    symbol: "gift.fill",
+                    count: store.index.freeCount,
+                    tint: .green,
+                    isOn: store.query.availabilities == [.free]
+                ) {
+                    withAnimation {
+                        store.query.availabilities =
+                            store.query.availabilities == [.free] ? [] : [.free]
+                    }
+                }
+
+                FilterChip(
                     label: "Available",
                     symbol: "shippingbox.fill",
                     count: store.index.availableCount,
@@ -242,6 +408,18 @@ struct InventoryView: View {
                 ) {
                     withAnimation {
                         store.query.statuses = store.query.statuses == [.notInstalled] ? [] : [.notInstalled]
+                    }
+                }
+
+                FilterChip(
+                    label: "Has Line",
+                    symbol: "phone.fill",
+                    count: store.index.withLineCount,
+                    tint: .pink,
+                    isOn: store.query.line == .present
+                ) {
+                    withAnimation {
+                        store.query.line = store.query.line == .present ? .any : .present
                     }
                 }
 
@@ -334,6 +512,7 @@ struct InventoryView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .barLeading) { sortMenu }
+        ToolbarItem(placement: .barTrailing) { selectButton }
         ToolbarItem(placement: .barTrailing) { groupMenu }
         ToolbarItem(placement: .barTrailing) { filterButton }
         ToolbarItem(placement: .barTrailing) {
@@ -342,6 +521,20 @@ struct InventoryView: View {
             }
             .help("Export")
         }
+    }
+
+    private var selectButton: some View {
+        Button {
+            withAnimation(.snappy) {
+                isSelecting.toggle()
+                if !isSelecting { selectedIDs = [] }
+            }
+        } label: {
+            Image(systemName: isSelecting
+                  ? "checkmark.circle.fill"
+                  : "checkmark.circle")
+        }
+        .help(isSelecting ? "Cancel selection" : "Select units for a claim")
     }
 
     private var sortMenu: some View {

@@ -35,6 +35,8 @@ struct InsightsView: View {
                         issueList
                     }
 
+                    if !store.index.claimGroups.isEmpty { claimCard }
+                    if !store.index.duplicateNumberGroups.isEmpty { duplicateLinesCard }
                     countryCard
                     lockCard
                 }
@@ -204,6 +206,154 @@ struct InsightsView: View {
         }
         .cardSurface(padding: 16)
         .sensoryFeedback(.selection, trigger: isOpen)
+    }
+
+    // MARK: - Claims
+
+    /// Reward claims grouped by holder. A claim normally consumes four units,
+    /// so the groups that miss that — short, over, or holding a unit that has
+    /// since gone blacklisted — are the only ones anybody needs to act on, and
+    /// they sort to the top.
+    private var claimCard: some View {
+        let groups = store.index.claimGroups
+        let needing = groups.filter(\.needsAttention).count
+
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: "Claims",
+                subtitle: needing == 0
+                    ? "All \(groups.count) complete"
+                    : "\(needing) of \(groups.count) need attention",
+                symbol: "person.badge.shield.checkmark.fill",
+                tint: needing == 0 ? .green : .orange
+            )
+
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Image(systemName: group.state.symbol)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(
+                                Theme.gradient(group.needsAttention ? .orange : group.state.tint),
+                                in: .rect(cornerRadius: 10, style: .continuous)
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(group.note.isEmpty ? group.state.displayName : group.note)
+                                .font(.caption)
+                                .foregroundStyle(group.needsAttention ? .orange : .secondary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text("\(group.size)/\(group.expectedSize)")
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(group.isComplete ? .green : .orange)
+                    }
+
+                    // The units themselves, so a short or blocked group can be
+                    // acted on without leaving the screen.
+                    ForEach(group.devices) { device in
+                        NavigationLink(value: device) {
+                            HStack(spacing: 8) {
+                                Image(systemName: device.availability.symbol)
+                                    .font(.caption2)
+                                    .foregroundStyle(device.availability.tint)
+                                    .frame(width: 16)
+                                Text(device.formattedIMEI)
+                                    .font(.system(.caption2, design: .monospaced))
+                                Text(device.model.shortName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.leading, 42)
+                            .padding(.vertical, 3)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if group.id != groups.last?.id { Divider().opacity(0.5) }
+            }
+
+            Button {
+                store.focus { $0.groupBy = .claim }
+                withAnimation(.snappy) { tab = .inventory }
+            } label: {
+                Label("Open claims in inventory", systemImage: "arrow.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Theme.accent.opacity(0.12), in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Duplicate lines
+
+    /// A line billed against two handsets is either a stale record or a genuine
+    /// double-provision; both need a human, so the colliding rows are shown
+    /// side by side.
+    private var duplicateLinesCard: some View {
+        let groups = store.index.duplicateNumberGroups
+
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: "Duplicate Lines",
+                subtitle: "\(groups.count) number\(groups.count == 1 ? "" : "s") on more than one unit",
+                symbol: "phone.badge.waveform.fill",
+                tint: .pink
+            )
+
+            ForEach(groups, id: \.value) { group in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(group.value)
+                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                        Spacer()
+                        Text("\(group.devices.count) units")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(group.devices) { device in
+                        NavigationLink(value: device) {
+                            HStack(spacing: 8) {
+                                DeviceGlyph(device: device, size: 28)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(device.formattedIMEI)
+                                        .font(.system(.caption2, design: .monospaced))
+                                    Text(device.displayAssignee)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if group.value != groups.last?.value { Divider().opacity(0.5) }
+            }
+        }
+        .cardSurface(padding: 18)
     }
 
     // MARK: - Distribution cards
