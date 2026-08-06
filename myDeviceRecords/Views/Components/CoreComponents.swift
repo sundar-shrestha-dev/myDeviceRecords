@@ -282,15 +282,19 @@ struct DeviceRow: View {
         var digitIndex = 0
         for character in formatted {
             let piece = Text(String(character))
+            let styled: Text
             if character.isNumber {
                 let isMatch = digitIndex >= start && digitIndex < end
-                result = result + (isMatch
+                styled = isMatch
                     ? piece.foregroundStyle(Theme.accent).bold()
-                    : piece.foregroundStyle(.secondary))
+                    : piece.foregroundStyle(.secondary)
                 digitIndex += 1
             } else {
-                result = result + piece.foregroundStyle(.secondary)
+                styled = piece.foregroundStyle(.secondary)
             }
+            // Interpolating one Text into another is the replacement for the
+            // deprecated `Text + Text`; per-run styling is preserved.
+            result = Text("\(result)\(styled)")
         }
         return result
     }

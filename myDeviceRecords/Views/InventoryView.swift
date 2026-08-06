@@ -295,10 +295,11 @@ struct InventoryView: View {
         // syntax without getting in the way afterwards.
         if !store.query.searchText.contains(":") {
             ForEach(SearchTerm.Scope.allCases.filter { $0 != .any }, id: \.self) { scope in
-                Text("\(scope.rawValue): ")
+                let keyword = Text("\(scope.rawValue): ")
                     .font(.system(.callout, design: .monospaced))
-                + Text("search \(scope.hint) only")
+                let explanation = Text("search \(scope.hint) only")
                     .foregroundStyle(.secondary)
+                Text("\(keyword)\(explanation)")
             }
         }
     }

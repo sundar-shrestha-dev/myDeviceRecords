@@ -11,7 +11,12 @@ import Foundation
 
 /// Server address and credentials. Overridable at runtime from the Settings
 /// sheet so the same build can point at production or a laptop.
-enum APIConfig {
+///
+/// `nonisolated` because the project builds with
+/// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, which would otherwise pin this
+/// to the main actor and make it unreachable from `APIClient`'s own actor.
+/// `UserDefaults` is thread-safe, so there is nothing to serialize here.
+nonisolated enum APIConfig {
     static let defaultBaseURL = "https://irecord-api-production.up.railway.app"
 
     private static let baseURLKey = "api.baseURL"
@@ -90,16 +95,17 @@ actor APIClient {
 
     /// The API emits timestamps with 6 fractional digits ("...T22:12:00.098876Z").
     /// `.iso8601` rejects any fractional seconds, so both forms are tried.
+    /// `ISO8601FormatStyle` rather than `ISO8601DateFormatter`: the strategy
+    /// closure is `@Sendable`, and the format style is a `Sendable` value type
+    /// whereas the formatter is a non-Sendable class.
     private static let decoder: JSONDecoder = {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
+        let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let plain = Date.ISO8601FormatStyle()
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let raw = try decoder.singleValueContainer().decode(String.self)
-            if let date = withFraction.date(from: raw) ?? plain.date(from: raw) {
+            if let date = (try? withFraction.parse(raw)) ?? (try? plain.parse(raw)) {
                 return date
             }
             throw DecodingError.dataCorrupted(

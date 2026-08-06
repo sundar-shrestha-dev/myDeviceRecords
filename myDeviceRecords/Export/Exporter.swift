@@ -134,7 +134,10 @@ enum Exporter {
 
     /// RFC-4180 quoting. Without this a note containing a comma silently
     /// shifts every following column by one.
-    private static func escape(_ value: String) -> String {
+    ///
+    /// `nonisolated` so it can be passed as a bare function value to `map`,
+    /// whose closure parameter is not main-actor isolated.
+    nonisolated private static func escape(_ value: String) -> String {
         guard value.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else {
             return value
         }

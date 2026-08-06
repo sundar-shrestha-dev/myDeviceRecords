@@ -8,7 +8,7 @@
 
 import SwiftUI
 
-struct Device: Identifiable, Hashable, Codable, Sendable {
+nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     var id: UUID = UUID()
     var imei: String
     var model: DeviceModel
@@ -101,7 +101,7 @@ extension DeviceFacet {
 
 // MARK: - Model
 
-enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case iPhone17ProMax = "iphone_17_pro_max"
     case iPhone17Pro    = "iphone_17_pro"
     case iPhone17Air    = "iphone_17_air"
@@ -149,7 +149,7 @@ enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable
 
 // MARK: - Activation
 
-enum Activation: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum Activation: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case active = "active"
     case nonActive = "non_active"
 
@@ -164,7 +164,7 @@ enum Activation: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable 
 
 // MARK: - Blacklist
 
-enum BlacklistState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum BlacklistState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case clean = "clean"
     case blacklisted = "blacklisted"
     case unknown = "unknown"
@@ -204,7 +204,7 @@ enum BlacklistState: String, Codable, CaseIterable, Hashable, DeviceFacet, Senda
 
 // MARK: - Storage
 
-enum StorageTier: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum StorageTier: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case gb256 = "gb_256"
     case gb512 = "gb_512"
     case tb1   = "tb_1"
@@ -244,7 +244,7 @@ enum StorageTier: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable
 
 // MARK: - Colour
 
-enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case blue = "blue"
     case orange = "orange"
     case silver = "silver"
@@ -285,7 +285,7 @@ enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable
 
 // MARK: - Lock
 
-enum LockState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum LockState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case unlocked = "unlocked"
     case locked = "locked"
 
@@ -300,7 +300,7 @@ enum LockState: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
 
 // MARK: - Pipeline status
 
-enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
+nonisolated enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable {
     case notInstalled   = "not_installed"
     case inProgress     = "in_progress"
     case installed      = "installed"
@@ -389,6 +389,6 @@ enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendabl
 
 // MARK: - Helpers
 
-extension String {
+nonisolated extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }

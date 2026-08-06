@@ -10,7 +10,7 @@ import Foundation
 // MARK: - Wire responses
 
 /// Paged list envelope from `GET /v1/devices`.
-struct DevicePage: Decodable {
+nonisolated struct DevicePage: Decodable {
     let items: [Device]
     let total: Int
     let limit: Int
@@ -19,7 +19,7 @@ struct DevicePage: Decodable {
 
 /// `GET /v1/stats/overview` — used to cross-check the locally computed
 /// dashboard figures and to show server totals before the full list arrives.
-struct ServerOverview: Decodable {
+nonisolated struct ServerOverview: Decodable {
     let total: Int
     let active: Int
     let available: Int
@@ -39,7 +39,7 @@ struct ServerOverview: Decodable {
     }
 }
 
-struct ServerHealth: Decodable {
+nonisolated struct ServerHealth: Decodable {
     let status: String
     let database: String
 }

@@ -7,7 +7,7 @@ import Foundation
 
 // MARK: - Wire types
 
-struct AccountProfile: Codable, Identifiable, Hashable {
+nonisolated struct AccountProfile: Codable, Identifiable, Hashable {
     let id: UUID
     let username: String
     let fullName: String
@@ -29,7 +29,7 @@ struct AccountProfile: Codable, Identifiable, Hashable {
     var displayName: String { fullName.isEmpty ? username : fullName }
 }
 
-struct TokenPairResponse: Decodable {
+nonisolated struct TokenPairResponse: Decodable {
     let accessToken: String
     let refreshToken: String
     let expiresIn: Int
@@ -43,7 +43,7 @@ struct TokenPairResponse: Decodable {
     }
 }
 
-struct RefreshResponse: Decodable {
+nonisolated struct RefreshResponse: Decodable {
     let accessToken: String
     let refreshToken: String
     let expiresIn: Int
@@ -55,7 +55,7 @@ struct RefreshResponse: Decodable {
     }
 }
 
-struct ActivityEntry: Decodable, Identifiable, Hashable {
+nonisolated struct ActivityEntry: Decodable, Identifiable, Hashable {
     let id: Int
     let username: String
     let event: String

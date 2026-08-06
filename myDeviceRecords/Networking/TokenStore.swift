@@ -10,7 +10,13 @@
 import Foundation
 import Security
 
-struct StoredSession: Codable, Equatable {
+// The types below are `nonisolated` because the project builds with
+// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. Without it they would be pinned
+// to the main actor and `AuthSession` — a plain actor — could not touch them.
+// Keychain calls are thread-safe and these are inert value types, so there is
+// no shared mutable state that main-actor isolation was protecting.
+
+nonisolated struct StoredSession: Codable, Equatable, Sendable {
     var accessToken: String
     var refreshToken: String
     /// When the access token stops being accepted.
@@ -24,7 +30,7 @@ struct StoredSession: Codable, Equatable {
     }
 }
 
-enum UserRole: String, Codable, CaseIterable, Hashable {
+nonisolated enum UserRole: String, Codable, CaseIterable, Hashable, Sendable {
     case admin
     case user
 
@@ -34,7 +40,7 @@ enum UserRole: String, Codable, CaseIterable, Hashable {
 }
 
 /// Keychain-backed session storage.
-enum TokenStore {
+nonisolated enum TokenStore {
     private static let service = "com.onekube.myDeviceRecords.session"
     private static let account = "current"
 

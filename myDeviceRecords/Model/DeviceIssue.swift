@@ -8,7 +8,7 @@
 
 import SwiftUI
 
-enum DeviceIssue: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+nonisolated enum DeviceIssue: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case blacklisted    = "blacklisted"
     case doNotUse       = "do_not_use"
     case duplicateIMEI  = "duplicate_imei"

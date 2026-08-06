@@ -5,7 +5,7 @@
 
 import Foundation
 
-enum IMEIValidity: Hashable, Sendable {
+nonisolated enum IMEIValidity: Hashable, Sendable {
     case valid
     case wrongLength(Int)
     case failsChecksum
@@ -23,7 +23,7 @@ enum IMEIValidity: Hashable, Sendable {
     }
 }
 
-enum IMEI {
+nonisolated enum IMEI {
     /// Keeps only digits, so pasted values with spaces or dashes still work.
     static func normalize(_ raw: String) -> String {
         raw.filter(\.isNumber)
