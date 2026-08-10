@@ -110,7 +110,7 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
             blacklist: .clean,
             storage: .gb256,
             color: .blue,
-            country: "USA",
+            country: Catalog.defaultCountry,
             isUsed: false,
             lock: .unlocked,
             status: .notInstalled,
@@ -387,6 +387,11 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     case iPhone17Air    = "iphone_17_air"
     case iPadProM5      = "ipad_pro_m5"
     case iPadPro11M5    = "ipad_pro_11_m5"
+    // Newest Galaxy first: the S26 line is what is being taken in now, and
+    // `allCases` is the order every picker and chart section is drawn in.
+    case galaxyS26Ultra = "galaxy_s26_ultra"
+    case galaxyS26Plus  = "galaxy_s26_plus"
+    case galaxyS26      = "galaxy_s26"
     case galaxyS25Ultra = "galaxy_s25_ultra"
     case galaxyS25Plus  = "galaxy_s25_plus"
     case galaxyS25      = "galaxy_s25"
@@ -405,6 +410,9 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPhone17Air:    "iPhone Air"
         case .iPadProM5:      "iPad Pro 13″ M5"
         case .iPadPro11M5:    "iPad Pro 11″ M5"
+        case .galaxyS26Ultra: "Galaxy S26 Ultra"
+        case .galaxyS26Plus:  "Galaxy S26+"
+        case .galaxyS26:      "Galaxy S26"
         case .galaxyS25Ultra: "Galaxy S25 Ultra"
         case .galaxyS25Plus:  "Galaxy S25+"
         case .galaxyS25:      "Galaxy S25"
@@ -423,6 +431,9 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPhone17Air:    "Air"
         case .iPadProM5:      "iPad Pro"
         case .iPadPro11M5:    "iPad 11″"
+        case .galaxyS26Ultra: "S26 Ultra"
+        case .galaxyS26Plus:  "S26+"
+        case .galaxyS26:      "S26"
         case .galaxyS25Ultra: "S25 Ultra"
         case .galaxyS25Plus:  "S25+"
         case .galaxyS25:      "S25"
@@ -450,6 +461,7 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     var make: DeviceMake {
         switch self {
         case .iPhone17ProMax, .iPhone17Pro, .iPhone17Air, .iPadProM5, .iPadPro11M5: .apple
+        case .galaxyS26Ultra, .galaxyS26Plus, .galaxyS26: .samsung
         case .galaxyS25Ultra, .galaxyS25Plus, .galaxyS25, .galaxyZFold, .galaxyZFlip: .samsung
         case .pixel10Pro, .pixel10: .google
         case .other: .other
@@ -477,6 +489,12 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         if squashed.contains("flip") { return .galaxyZFlip }
         if squashed.contains("pixel10pro") { return .pixel10Pro }
         if squashed.contains("pixel10") { return .pixel10 }
+        if squashed.contains("s26") {
+            // Ultra and Plus before the base model so they aren't swallowed.
+            if squashed.contains("ultra") { return .galaxyS26Ultra }
+            if squashed.contains("plus") || cleaned.contains("+") { return .galaxyS26Plus }
+            return .galaxyS26
+        }
         if squashed.contains("s25") {
             if squashed.contains("ultra") { return .galaxyS25Ultra }
             if squashed.contains("plus") || cleaned.contains("+") { return .galaxyS25Plus }
@@ -917,6 +935,45 @@ nonisolated enum DeviceStatus: String, Codable, CaseIterable, Hashable, DeviceFa
         if squashed.contains("installed") { return .installed }
         return .notInstalled
     }
+}
+
+// MARK: - Free-text vocabularies
+
+/// Country and carrier stay free-text columns on the wire — the sheets carry a
+/// long tail of both — but the form offers the values that account for nearly
+/// everything. Typing is what splits one country or carrier across three rows
+/// of every count that reads the column.
+nonisolated enum Catalog {
+    /// USA leads: it is both the common case and the only origin that keeps a
+    /// unit reward-eligible.
+    static let defaultCountry = "USA"
+
+    static let countries = [defaultCountry, "Australia", "U.K."]
+
+    /// The carriers a Samsung unit can arrive on.
+    static let carriers = ["AT&T", "Verizon", "T-Mobile", "Factory Unlocked"]
+
+    static func isListedCountry(_ country: String) -> Bool {
+        countries.contains(country.trimmed)
+    }
+
+    static func isListedCarrier(_ carrier: String) -> Bool {
+        carriers.contains(carrier.trimmed)
+    }
+
+    /// Whether the carrier list applies and a choice is required. Samsung stock
+    /// is bought carrier-by-carrier and the carrier decides whether a unit can
+    /// be activated; the rest of the fleet records it loosely if at all.
+    static func requiresCarrier(_ make: DeviceMake) -> Bool { make == .samsung }
+
+    /// Stand-ins used when a unit is marked used before its real line is known.
+    ///
+    /// A recorded placeholder is honest — it reads as pending — where a blank
+    /// field is indistinguishable from stock nobody has touched. Held as
+    /// constants so `InventoryIndex` can exempt the number from duplicate
+    /// detection: every unit waiting on its real line shares it on purpose.
+    static let placeholderPhone = "0000000000"
+    static let placeholderHolder = "N/A"
 }
 
 // MARK: - Helpers

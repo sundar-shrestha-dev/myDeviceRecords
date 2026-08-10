@@ -172,6 +172,64 @@ final class InventoryStore {
         }
     }
 
+    /// Puts a set of units into service: used, on a line, in someone's hands.
+    ///
+    /// Rolled back wholesale rather than per unit — a partial result would
+    /// leave half a batch looking deployed with nothing saying which half, and
+    /// re-running it would be guesswork.
+    ///
+    /// Returns true when every unit went through.
+    @discardableResult
+    func markUsed(
+        _ selection: [Device],
+        phoneNumber: String,
+        assignedTo: String
+    ) async -> Bool {
+        guard !selection.isEmpty else { return false }
+        let previous = devices
+        let stamp = Date()
+
+        func applied(_ device: Device) -> Device {
+            var updated = device
+            updated.isUsed = true
+            updated.phoneNumber = phoneNumber
+            updated.assignedTo = assignedTo
+            // Only stamped the first time: re-marking a unit already in service
+            // must not move the date it went out.
+            if updated.usedAt == nil { updated.usedAt = stamp }
+            return updated
+        }
+
+        // Resolved against current state rather than the caller's snapshot: the
+        // rows came from a list that may have refreshed while the sheet was
+        // open, and a PATCH built from the stale copy would write back every
+        // other field as it looked then.
+        let ids = Set(selection.map(\.id))
+        let targets = devices.filter { ids.contains($0.id) }.map(applied)
+        guard !targets.isEmpty else { return false }
+
+        for target in targets {
+            if let position = devices.firstIndex(where: { $0.id == target.id }) {
+                devices[position] = target
+            }
+        }
+
+        do {
+            for target in targets {
+                let saved = try await InventoryAPI.update(target)
+                if let position = devices.firstIndex(where: { $0.id == saved.id }) {
+                    devices[position] = saved
+                }
+            }
+            persist()
+            return true
+        } catch {
+            devices = previous
+            report(error)
+            return false
+        }
+    }
+
     // MARK: Reward claims
 
     /// Reserve, claim, or release a set of units in one call.

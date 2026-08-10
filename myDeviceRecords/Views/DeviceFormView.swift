@@ -17,16 +17,41 @@ struct DeviceFormView: View {
     @Environment(InventoryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    /// Sentinel for the "Other…" row in the country and carrier pickers. Not a
+    /// storable value — picking it clears the field and reveals a text input,
+    /// so a record can never end up with the literal string on the wire.
+    private static let otherChoice = "__other__"
+
     let mode: Mode
     @State private var draft: Device
     @FocusState private var imeiFocused: Bool
 
+    /// Which picker row is showing. Held apart from the draft so clearing the
+    /// free-text field doesn't snap the picker back to the first option mid-edit.
+    @State private var countryChoice: String
+    @State private var carrierChoice: String
+
     init(mode: Mode) {
         self.mode = mode
-        switch mode {
-        case .create: _draft = State(initialValue: .blank())
-        case .edit(let device): _draft = State(initialValue: device)
+        let device: Device = switch mode {
+        case .create: .blank()
+        case .edit(let existing): existing
         }
+        _draft = State(initialValue: device)
+
+        // A record already holding a value outside the offered list opens on
+        // "Other" with that value intact.
+        _countryChoice = State(
+            initialValue: Catalog.isListedCountry(device.country)
+                ? device.country.trimmed
+                : Self.otherChoice
+        )
+        let carrier = device.carrier.trimmed
+        _carrierChoice = State(
+            initialValue: carrier.isEmpty || Catalog.isListedCarrier(carrier)
+                ? carrier
+                : Self.otherChoice
+        )
     }
 
     private var validity: IMEIValidity { IMEI.validate(draft.imei) }
@@ -36,7 +61,11 @@ struct DeviceFormView: View {
         store.devices.contains { $0.imei == draft.imei && $0.id != draft.id }
     }
 
-    private var canSave: Bool { validity.isValid }
+    private var hasCarrier: Bool {
+        !Catalog.requiresCarrier(draft.make) || !draft.carrier.trimmed.isEmpty
+    }
+
+    private var canSave: Bool { validity.isValid && hasCarrier }
 
     var body: some View {
         NavigationStack {
@@ -452,17 +481,64 @@ struct DeviceFormView: View {
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader(title: "Logistics", symbol: "shippingbox.fill")
 
-            LabeledContent("Country") {
-                TextField("USA", text: $draft.country)
-                    .multilineTextAlignment(.trailing)
-                    .uppercaseInput()
+            // A list with an escape hatch rather than free text: three origins
+            // cover almost the whole fleet, and "USA" typed as "US" or "usa"
+            // splits one country across three rows of every country count.
+            Picker("Country", selection: $countryChoice) {
+                ForEach(Catalog.countries, id: \.self) { country in
+                    Text(country).tag(country)
+                }
+                Text("Other…").tag(Self.otherChoice)
+            }
+            .onChange(of: countryChoice) { _, choice in
+                // Cleared rather than carried into the free field — an "Other"
+                // still reading USA is the mistake this invites.
+                draft.country = choice == Self.otherChoice ? "" : choice
+            }
+
+            if countryChoice == Self.otherChoice {
+                LabeledContent("Country") {
+                    TextField("Country of origin", text: $draft.country)
+                        .multilineTextAlignment(.trailing)
+                        .uppercaseInput()
+                }
             }
 
             Divider()
 
-            LabeledContent("Carrier") {
-                TextField("Optional", text: $draft.carrier)
-                    .multilineTextAlignment(.trailing)
+            // Samsung stock is bought carrier-by-carrier and the carrier is
+            // what decides whether a unit can be activated, so there it is a
+            // required choice from a fixed list. The rest of the fleet records
+            // it loosely, and a list would only invite a wrong guess.
+            if Catalog.requiresCarrier(draft.make) {
+                Picker("Carrier", selection: $carrierChoice) {
+                    Text("Select…").tag("")
+                    ForEach(Catalog.carriers, id: \.self) { carrier in
+                        Text(carrier).tag(carrier)
+                    }
+                    Text("Other…").tag(Self.otherChoice)
+                }
+                .onChange(of: carrierChoice) { _, choice in
+                    draft.carrier = choice == Self.otherChoice ? "" : choice
+                }
+
+                if carrierChoice == Self.otherChoice {
+                    LabeledContent("Carrier") {
+                        TextField("Carrier", text: $draft.carrier)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+
+                if !hasCarrier {
+                    Label("Required on a Samsung unit.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                LabeledContent("Carrier") {
+                    TextField("Optional", text: $draft.carrier)
+                        .multilineTextAlignment(.trailing)
+                }
             }
 
             Divider()

@@ -92,7 +92,12 @@ struct InventoryIndex: Sendable {
         for device in devices {
             imeiFrequency[device.imei, default: 0] += 1
             let number = device.phoneNumber.trimmed
-            if !number.isEmpty { numberFrequency[number, default: 0] += 1 }
+            // The placeholder is shared on purpose by every unit put into
+            // service before its real line is known, so counting it would flag
+            // the whole backlog and bury the genuine collisions.
+            if !number.isEmpty, number != Catalog.placeholderPhone {
+                numberFrequency[number, default: 0] += 1
+            }
         }
         let duplicates = Set(imeiFrequency.lazy.filter { $0.value > 1 }.map(\.key))
         let duplicateNumbers = Set(numberFrequency.lazy.filter { $0.value > 1 }.map(\.key))

@@ -23,6 +23,9 @@ struct InventoryView: View {
     @State private var selectedIDs: Set<UUID> = []
     @State private var showingClaimSheet = false
 
+    /// Units queued for the mark-used sheet: one from a row, or the selection.
+    @State private var markUsedTargets: [Device] = []
+
     private var selectedDevices: [Device] {
         store.devices.filter { selectedIDs.contains($0.id) }
     }
@@ -100,6 +103,23 @@ struct InventoryView: View {
                     }
                 }
                 .macSheetFrame(minWidth: 460, minHeight: 560)
+            }
+            .sheet(isPresented: .init(
+                get: { !markUsedTargets.isEmpty },
+                set: { if !$0 { markUsedTargets = [] } }
+            )) {
+                MarkUsedSheet(devices: markUsedTargets) {
+                    withAnimation(.snappy) {
+                        // A batch that has moved on stays selected only long
+                        // enough to be acted on twice by mistake.
+                        if markUsedTargets.count > 1 {
+                            isSelecting = false
+                            selectedIDs = []
+                        }
+                        markUsedTargets = []
+                    }
+                }
+                .macSheetFrame(minWidth: 460, minHeight: 520)
             }
             .confirmationDialog(
                 "Delete this unit?",
@@ -180,6 +200,17 @@ struct InventoryView: View {
             }
         }
         .iosSwipeActions(edge: .leading) {
+            // Putting stock into service is the one-swipe move on the non-Apple
+            // half of the fleet, the way advancing the pipeline is on the Apple
+            // half — so it leads, and only where it means something.
+            if auth.isAdmin, !device.make.isApple, !device.isUsed {
+                Button {
+                    markUsedTargets = [device]
+                } label: {
+                    Label("Mark Used", systemImage: "checkmark.circle")
+                }
+                .tint(.green)
+            }
             Button {
                 Task { await store.advance(device) }
             } label: {
@@ -204,6 +235,14 @@ struct InventoryView: View {
             if device.hasLine {
                 Button("Copy Phone Number", systemImage: "phone") {
                     Pasteboard.copy(device.formattedPhoneNumber)
+                }
+            }
+            if auth.isAdmin, !device.make.isApple {
+                Button(
+                    device.isUsed ? "Update Line…" : "Mark Used…",
+                    systemImage: "checkmark.circle"
+                ) {
+                    markUsedTargets = [device]
                 }
             }
             Divider()
@@ -365,6 +404,23 @@ struct InventoryView: View {
                 .disabled(count == 0)
                 .opacity(count == 0 ? 0.4 : 1)
             }
+
+            // Its own row rather than a third capsule alongside the claim
+            // actions: going into service is a separate axis from claiming a
+            // reward — a unit is out in the field long before anyone claims
+            // against it — and three labelled capsules truncate on an iPhone.
+            Button {
+                markUsedTargets = selectedDevices
+            } label: {
+                Label("Mark Used", systemImage: "checkmark.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.secondary.opacity(0.15), in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .disabled(count == 0)
+            .opacity(count == 0 ? 0.4 : 1)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
