@@ -1147,3 +1147,134 @@ struct ScanFieldTests {
         #expect(Luhn.checkDigit(for: "abc") == nil)
     }
 }
+
+// MARK: - T-Mobile BYOD
+
+@Suite("BYOD check")
+struct BYODTests {
+
+    /// The exact payload T-Mobile returned for a Galaxy S25 Ultra.
+    private static let payload: [String: Any] = [
+        "imei": "358574633504149",
+        "blockStatus": ["blockStatus": "UNBLOCKED"],
+        "lockStatus": ["lockStatus": "LOCKED"],
+        "networkCompatibility": [
+            "compatibility": "Fully Compatible",
+            "deviceManufacturer": "Samsung",
+            "deviceMarketingName": "Galaxy S25 Ultra",
+        ],
+        "serviceUp": true,
+        "simType": "PESIM",
+        "esimSupported": "Y",
+        "satelliteCompatible": true,
+        "deviceType": "CELLPHONES",
+        "deviceColor": "Titanium Silverblue",
+        "deviceMemory": "256",
+        "validEid": true,
+    ]
+
+    private static var check: BYODCheck { BYODCheck(payload: payload) }
+
+    @Test("Unwraps the self-named nesting and the mixed boolean spellings")
+    func decoding() {
+        let check = Self.check
+        #expect(check.imei == "358574633504149")
+        #expect(check.compatibility == "Fully Compatible")
+        #expect(check.manufacturer == "Samsung")
+        #expect(check.marketingName == "Galaxy S25 Ultra")
+        // {"lockStatus": {"lockStatus": "LOCKED"}}
+        #expect(check.lockStatus == "LOCKED")
+        #expect(check.blockStatus == "UNBLOCKED")
+        // "Y" and true both mean yes.
+        #expect(check.esimSupported == true)
+        #expect(check.satelliteCompatible == true)
+        #expect(check.deviceMemory == "256")
+    }
+
+    @Test("Reads the verdict")
+    func verdict() {
+        let check = Self.check
+        #expect(check.isCompatible == true)
+        #expect(check.isBlocked == false)
+        #expect(check.lock == .locked)
+        #expect(check.blacklist == .clean)
+        #expect(check.make == .samsung)
+        #expect(check.model == .galaxyS25Ultra)
+        #expect(check.storage == .gb256)
+    }
+
+    @Test("An empty payload asserts nothing")
+    func emptyPayload() {
+        let blank = BYODCheck(payload: [:])
+        #expect(blank.isCompatible == nil)
+        #expect(blank.isBlocked == nil)
+        #expect(blank.lock == nil)
+        #expect(blank.blacklist == nil)
+        #expect(blank.model == nil)
+        #expect(blank.storage == nil)
+        #expect(blank.proposals(for: makeDevice()).isEmpty)
+    }
+
+    @Test("Proposes the fields T-Mobile is authoritative on")
+    func proposesLockAndBlock() {
+        // Record says unlocked and unverified; T-Mobile says locked and clean.
+        let device = makeDevice(blacklist: .unknown, lock: .unlocked)
+        let proposals = Self.check.proposals(for: device)
+        let labels = proposals.map(\.label)
+
+        #expect(labels.contains("SIM lock"))
+        #expect(labels.contains("Blacklist"))
+
+        let updated = device.applying(proposals)
+        #expect(updated.lock == .locked)
+        #expect(updated.blacklist == .clean)
+    }
+
+    /// The whole point of the diff: a record that already agrees is left alone.
+    @Test("Proposes nothing when the record already agrees")
+    func agreementProposesNothing() {
+        let device = makeDevice(
+            make: .samsung, model: .galaxyS25Ultra, storage: .gb256,
+            blacklist: .clean, lock: .locked
+        )
+        #expect(Self.check.proposals(for: device).isEmpty)
+    }
+
+    /// T-Mobile's device database is not the authority on what is in the box,
+    /// so a model already recorded by hand is never overwritten.
+    @Test("Never overwrites an identity the record already states")
+    func identityIsNotOverwritten() {
+        let device = makeDevice(
+            make: .samsung, model: .galaxyS25Plus, storage: .gb512,
+            blacklist: .clean, lock: .locked
+        )
+        #expect(Self.check.proposals(for: device).isEmpty)
+
+        // But it does fill in what the record left blank.
+        let vague = makeDevice(
+            make: .other, model: .other, storage: .unknown,
+            blacklist: .clean, lock: .locked
+        )
+        let filled = vague.applying(Self.check.proposals(for: vague))
+        #expect(filled.make == .samsung)
+        #expect(filled.model == .galaxyS25Ultra)
+        #expect(filled.storage == .gb256)
+    }
+
+    /// Their finish vocabulary isn't ours, and a guessed finish counts as a
+    /// recorded one.
+    @Test("Never proposes a finish")
+    func finishIsNeverProposed() {
+        let device = makeDevice(make: .other, model: .other, color: .unknown)
+        #expect(!Self.check.proposals(for: device).map(\.label).contains("Finish"))
+    }
+
+    @Test("A blocked IMEI reads as blacklisted")
+    func blockedIsBlacklisted() {
+        var payload = Self.payload
+        payload["blockStatus"] = ["blockStatus": "BLOCKED"]
+        let check = BYODCheck(payload: payload)
+        #expect(check.isBlocked == true)
+        #expect(check.blacklist == .blacklisted)
+    }
+}

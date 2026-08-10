@@ -15,6 +15,7 @@ struct DeviceDetailView: View {
     @State private var showingEditor = false
     @State private var copied = false
     @State private var confirmingDelete = false
+    @State private var showingBYOD = false
 
     /// Always read through the store so edits reflect immediately.
     private var current: Device {
@@ -33,6 +34,7 @@ struct DeviceDetailView: View {
                 rewardCard
                 if current.hasLine || current.isAssigned || current.hasSIM { lineCard }
                 identityCard
+                byodCard
                 hardwareCard
                 if !current.remark.isEmpty { notesCard }
                 if auth.isAdmin { deleteButton }
@@ -54,6 +56,12 @@ struct DeviceDetailView: View {
         .sheet(isPresented: $showingEditor) {
             DeviceFormView(mode: .edit(current)).macSheetFrame()
         }
+        .sheet(isPresented: $showingBYOD) {
+            BYODCheckSheet(device: current) { updated in
+                await store.update(updated)
+            }
+            .macSheetFrame(minWidth: 620, minHeight: 720)
+        }
         .confirmationDialog("Delete this unit?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 let doomed = current
@@ -63,6 +71,41 @@ struct DeviceDetailView: View {
         } message: {
             Text("\(current.model.displayName) · \(current.formattedIMEI)")
         }
+    }
+
+    // MARK: - BYOD
+
+    /// T-Mobile's public compatibility check for this IMEI. Offered on every
+    /// unit with a valid one — what the network will and won't take is the
+    /// question that decides whether a handset is worth anything here.
+    private var byodCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: "Carrier check",
+                subtitle: "Ask T-Mobile whether this IMEI can come onto their network",
+                symbol: "antenna.radiowaves.left.and.right"
+            )
+
+            Button {
+                showingBYOD = true
+            } label: {
+                Label("Check T-Mobile BYOD", systemImage: "arrow.up.forward.app.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.secondary.opacity(0.15), in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .disabled(!IMEI.isValid(current.imei))
+            .opacity(IMEI.isValid(current.imei) ? 1 : 0.45)
+
+            if !IMEI.isValid(current.imei) {
+                Text("Needs a valid 15-digit IMEI.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .cardSurface(padding: 18)
     }
 
     // MARK: - Header
