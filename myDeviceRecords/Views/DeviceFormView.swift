@@ -31,6 +31,9 @@ struct DeviceFormView: View {
     @State private var countryChoice: String
     @State private var carrierChoice: String
 
+    /// The field the camera is currently filling, if any.
+    @State private var scanning: ScanField?
+
     init(mode: Mode) {
         self.mode = mode
         let device: Device = switch mode {
@@ -97,7 +100,36 @@ struct DeviceFormView: View {
                 }
             }
             .sensoryFeedback(.success, trigger: canSave) { _, new in new }
+            .sheet(item: $scanning) { field in
+                ScannerSheet(field: field) { value in apply(value, to: field) }
+                    .macSheetFrame(minWidth: 560, minHeight: 520)
+            }
         }
+    }
+
+    /// Writes a scanned value into the field it was scanned for. The value
+    /// arrives already normalized and shape-checked, so there is nothing left
+    /// to validate here.
+    private func apply(_ value: String, to field: ScanField) {
+        switch field {
+        case .imei: draft.imei = value
+        case .imei2: draft.imei2 = value
+        case .iccid: draft.iccid = value
+        }
+    }
+
+    /// The camera button that sits beside a scannable field.
+    private func scanButton(_ field: ScanField) -> some View {
+        Button {
+            scanning = field
+        } label: {
+            Image(systemName: "barcode.viewfinder")
+                .font(.title3)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.accent)
+        .help(field.title)
+        .accessibilityLabel(field.title)
     }
 
     // MARK: - Live preview
@@ -133,22 +165,26 @@ struct DeviceFormView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "IMEI", subtitle: "15 digits, Luhn-checked live", symbol: "number")
 
-            TextField("000000000000000", text: $draft.imei)
-                .numericKeyboard()
-                .font(.system(.title3, design: .monospaced))
-                .focused($imeiFocused)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(.background.tertiary, in: .rect(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(validationColor.opacity(0.7), lineWidth: 1.5)
-                }
-                .onChange(of: draft.imei) { _, newValue in
-                    // Keep the field numeric and bounded without fighting the keyboard.
-                    let digits = String(newValue.filter(\.isNumber).prefix(15))
-                    if digits != newValue { draft.imei = digits }
-                }
+            HStack(spacing: 12) {
+                TextField("000000000000000", text: $draft.imei)
+                    .numericKeyboard()
+                    .font(.system(.title3, design: .monospaced))
+                    .focused($imeiFocused)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(.background.tertiary, in: .rect(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(validationColor.opacity(0.7), lineWidth: 1.5)
+                    }
+                    .onChange(of: draft.imei) { _, newValue in
+                        // Keep the field numeric and bounded without fighting the keyboard.
+                        let digits = String(newValue.filter(\.isNumber).prefix(15))
+                        if digits != newValue { draft.imei = digits }
+                    }
+
+                scanButton(.imei)
+            }
 
             HStack(spacing: 8) {
                 ForEach(0..<15, id: \.self) { index in
@@ -352,13 +388,16 @@ struct DeviceFormView: View {
             Divider()
 
             LabeledContent("ICCID") {
-                TextField("SIM serial", text: $draft.iccid)
-                    .multilineTextAlignment(.trailing)
-                    .numericKeyboard()
-                    .onChange(of: draft.iccid) { _, newValue in
-                        let digits = Phone.normalizeICCID(newValue)
-                        if digits != newValue { draft.iccid = digits }
-                    }
+                HStack(spacing: 10) {
+                    TextField("SIM serial", text: $draft.iccid)
+                        .multilineTextAlignment(.trailing)
+                        .numericKeyboard()
+                        .onChange(of: draft.iccid) { _, newValue in
+                            let digits = Phone.normalizeICCID(newValue)
+                            if digits != newValue { draft.iccid = digits }
+                        }
+                    scanButton(.iccid)
+                }
             }
 
             if draft.status.isInService, draft.hasLine, !draft.hasSIM {
@@ -386,14 +425,17 @@ struct DeviceFormView: View {
             Divider()
 
             LabeledContent("Second IMEI") {
-                TextField("Dual-SIM only", text: $draft.imei2)
-                    .multilineTextAlignment(.trailing)
-                    .numericKeyboard()
-                    .font(.system(.body, design: .monospaced))
-                    .onChange(of: draft.imei2) { _, newValue in
-                        let digits = String(newValue.filter(\.isNumber).prefix(15))
-                        if digits != newValue { draft.imei2 = digits }
-                    }
+                HStack(spacing: 10) {
+                    TextField("Dual-SIM only", text: $draft.imei2)
+                        .multilineTextAlignment(.trailing)
+                        .numericKeyboard()
+                        .font(.system(.body, design: .monospaced))
+                        .onChange(of: draft.imei2) { _, newValue in
+                            let digits = String(newValue.filter(\.isNumber).prefix(15))
+                            if digits != newValue { draft.imei2 = digits }
+                        }
+                    scanButton(.imei2)
+                }
             }
 
             LabeledContent("Serial Number") {

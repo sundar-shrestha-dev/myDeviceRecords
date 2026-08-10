@@ -15,5 +15,11 @@
 	<!-- Lets the export save panel write wherever the user chooses. -->
 	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
+
+	<!-- Barcode scanning for IMEI and ICCID. A sandboxed Mac app is refused the
+	     camera outright without this — including an iPhone acting as one over
+	     Continuity Camera, which is how most Macs here will scan. -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
 </dict>
 </plist>

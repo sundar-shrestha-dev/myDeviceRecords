@@ -1080,3 +1080,70 @@ struct SessionTests {
         #expect(TokenStore.load() == nil)
     }
 }
+
+// MARK: - Barcode scanning
+
+@Suite("Barcode scanning")
+struct ScanFieldTests {
+
+    // 351687741460108 is the valid IMEI used throughout these tests.
+    private static let imei = "351687741460108"
+
+    @Test("Reads a bare IMEI barcode")
+    func plainIMEI() {
+        #expect(ScanField.imei.value(in: Self.imei) == Self.imei)
+        #expect(ScanField.imei2.value(in: Self.imei) == Self.imei)
+    }
+
+    @Test("Digs the IMEI out of a labelled or punctuated payload")
+    func wrappedIMEI() {
+        #expect(ScanField.imei.value(in: "IMEI: \(Self.imei)") == Self.imei)
+        #expect(ScanField.imei.value(in: "35 168774 146010 8") == Self.imei)
+        #expect(ScanField.imei.value(in: "\u{1D}01\(Self.imei)") == Self.imei)
+    }
+
+    @Test("Completes a 14-digit body with its check digit")
+    func bodyOnly() {
+        #expect(ScanField.imei.value(in: String(Self.imei.dropLast())) == Self.imei)
+    }
+
+    /// The point of the whole exercise: the other codes on the same label must
+    /// not land in the IMEI field.
+    @Test("Refuses codes that aren't an IMEI")
+    func rejectsOtherCodes() {
+        #expect(ScanField.imei.value(in: "R5CY54T6VRK") == nil)          // serial
+        #expect(ScanField.imei.value(in: "MG8H4LL/A") == nil)            // part number
+        #expect(ScanField.imei.value(in: "889912345678") == nil)         // 12-digit SKU
+        // Right length, wrong number — one digit off the real IMEI.
+        #expect(ScanField.imei.value(in: "351687741460107") == nil)
+    }
+
+    @Test("Reads a 20-digit ICCID and prefers the checksummed length")
+    func iccidTwenty() {
+        // 8901260228767862744 is 19 digits; 3 completes the Luhn check.
+        let iccid = "89012602287678627443"
+        #expect(ScanField.iccid.value(in: iccid) == iccid)
+        #expect(ScanField.iccid.value(in: "ICCID \(iccid)") == iccid)
+        #expect(Luhn.isValid(iccid))
+    }
+
+    @Test("Falls back to 19 digits when there is no checksummed twenty")
+    func iccidNineteen() {
+        let iccid = "8901260228767862744"
+        #expect(ScanField.iccid.value(in: iccid) == iccid)
+    }
+
+    @Test("Refuses codes that aren't an ICCID")
+    func rejectsNonICCID() {
+        #expect(ScanField.iccid.value(in: Self.imei) == nil)             // the IMEI beside it
+        #expect(ScanField.iccid.value(in: "1234567890123456789") == nil) // 19 digits, no 89
+    }
+
+    @Test("Luhn completes a body it can check")
+    func checkDigit() {
+        #expect(Luhn.checkDigit(for: "35168774146010") == "8")
+        #expect(Luhn.isValid("35168774146010" + "8"))
+        #expect(Luhn.checkDigit(for: "") == nil)
+        #expect(Luhn.checkDigit(for: "abc") == nil)
+    }
+}
