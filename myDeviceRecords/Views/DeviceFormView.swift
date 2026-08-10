@@ -34,6 +34,8 @@ struct DeviceFormView: View {
     /// The field the camera is currently filling, if any.
     @State private var scanning: ScanField?
 
+    @State private var byodCarrier: Carrier?
+
     init(mode: Mode) {
         self.mode = mode
         let device: Device = switch mode {
@@ -103,6 +105,18 @@ struct DeviceFormView: View {
             .sheet(item: $scanning) { field in
                 ScannerSheet(field: field) { value in apply(value, to: field) }
                     .macSheetFrame(minWidth: 560, minHeight: 520)
+            }
+            .sheet(item: $byodCarrier) { carrier in
+                // Applies to the draft only — nothing reaches the server until
+                // this form is saved.
+                BYODCheckSheet(device: draft, carrier: carrier) { updated in
+                    var merged = updated
+                    // The sheet works from a snapshot taken when it opened, so
+                    // the id and anything typed since must survive its return.
+                    merged.id = draft.id
+                    draft = merged
+                }
+                .macSheetFrame(minWidth: 620, minHeight: 720)
             }
         }
     }
@@ -202,6 +216,48 @@ struct DeviceFormView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(isDuplicate && validity.isValid ? .orange : validationColor)
             .contentTransition(.opacity)
+
+            // Offered the moment the IMEI checks out, because this is when the
+            // answer is worth most: what T-Mobile reports fills in the make,
+            // model and capacity below rather than them being typed, and a
+            // blocked IMEI is better known now than after the unit is filed.
+            if validity.isValid {
+                Divider()
+
+                Text("Carrier check")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    ForEach(Carrier.allCases) { carrier in
+                        Button {
+                            byodCarrier = carrier
+                        } label: {
+                            HStack(spacing: 4) {
+                                if draft.check(from: carrier) != nil {
+                                    Image(systemName: "checkmark.seal.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.green)
+                                }
+                                Text(carrier.shortName)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(Color.secondary.opacity(0.15), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                ForEach(draft.checkedCarriers) { carrier in
+                    if let record = draft.check(from: carrier), let at = record.checkedAt {
+                        Text("\(carrier.displayName): \(record.verdict.isEmpty ? "Checked" : record.verdict) · \(at.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .cardSurface(padding: 18)
     }

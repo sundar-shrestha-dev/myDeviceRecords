@@ -34,6 +34,7 @@ import WebKit
 
 struct BYODCheckSheet: View {
     let device: Device
+    var carrier: Carrier = .tmobile
     /// Called with a record already carrying the accepted changes.
     var onApply: (Device) async -> Void
 
@@ -41,7 +42,7 @@ struct BYODCheckSheet: View {
     @Environment(AuthStore.self) private var auth
 
     @State private var phase: Phase = .loading
-    @State private var showPage = false
+    @State private var showPage: Bool
     @State private var isApplying = false
 
     enum Phase: Equatable {
@@ -51,6 +52,16 @@ struct BYODCheckSheet: View {
         /// Automation failed. The page is handed over so it can be done by hand.
         case manual(String)
         case failed(String)
+    }
+
+    init(device: Device, carrier: Carrier = .tmobile, onApply: @escaping (Device) async -> Void) {
+        self.device = device
+        self.carrier = carrier
+        self.onApply = onApply
+        // The two behind bot management can't be driven, so their page is on
+        // screen from the start rather than behind a spinner that would never
+        // finish.
+        _showPage = State(initialValue: !carrier.runsUnattended)
     }
 
     private var proposals: [BYODProposal] {
@@ -73,6 +84,7 @@ struct BYODCheckSheet: View {
                     // work — but only given height once there is a reason to
                     // look at it.
                     BYODWebView(
+                        carrier: carrier,
                         imei: device.imei,
                         onResult: { phase = .done($0) },
                         onNeedsHand: { reason in
@@ -96,8 +108,13 @@ struct BYODCheckSheet: View {
             }
             .scrollIndicators(.hidden)
             .ambientBackground()
-            .navigationTitle("T-Mobile BYOD")
+            .navigationTitle("\(carrier.displayName) BYOD")
             .inlineNavigationTitle()
+            .onAppear {
+                // One paste away. Their fields have no dependable hook, so
+                // the number is offered rather than forced in.
+                if !carrier.runsUnattended { Pasteboard.copy(device.imei) }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -119,13 +136,21 @@ struct BYODCheckSheet: View {
         switch phase {
         case .loading, .checking:
             VStack(spacing: 10) {
-                ProgressView()
-                Text(phase == .loading ? "Opening T-Mobile…" : "Checking \(device.formattedIMEI)…")
+                if carrier.runsUnattended { ProgressView() }
+                Text(assistedTitle)
                     .font(.subheadline.weight(.semibold))
-                Text("This runs T-Mobile's own page, so it takes a few seconds.")
+                Text(carrier.runsUnattended
+                     ? "This runs \(carrier.displayName)'s own page, so it takes a few seconds."
+                     : "IMEI copied — paste it into their form below and run the check. "
+                       + "The answer is picked up automatically.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                if !carrier.runsUnattended {
+                    Text(device.formattedIMEI)
+                        .font(.system(.callout, design: .monospaced).weight(.semibold))
+                        .textSelection(.enabled)
+                }
             }
             .frame(maxWidth: .infinity)
             .cardSurface(cornerRadius: 22, padding: 24)
@@ -163,6 +188,13 @@ struct BYODCheckSheet: View {
                 message: reason
             )
         }
+    }
+
+    private var assistedTitle: String {
+        if !carrier.runsUnattended { return "Complete \(carrier.displayName)'s check" }
+        return phase == .loading
+            ? "Opening \(carrier.displayName)…"
+            : "Checking \(device.formattedIMEI)…"
     }
 
     private func noticeCard(symbol: String, tint: Color, title: String, message: String) -> some View {
@@ -212,60 +244,55 @@ struct BYODCheckSheet: View {
 
     @ViewBuilder
     private var proposalCard: some View {
-        if proposals.isEmpty {
-            Label("The record already agrees with all of this.", systemImage: "checkmark.circle")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.green)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardSurface(padding: 16)
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(
-                    title: proposals.count == 1
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: proposals.isEmpty
+                    ? "The record already agrees with all of this"
+                    : proposals.count == 1
                         ? "One thing disagrees with the record"
                         : "\(proposals.count) things disagree with the record",
-                    subtitle: "Nothing is saved until you apply it",
-                    symbol: "arrow.triangle.merge"
-                )
+                subtitle: "Nothing is saved until you tap below",
+                symbol: proposals.isEmpty ? "checkmark.circle" : "arrow.triangle.merge"
+            )
 
-                ForEach(proposals) { proposal in
-                    HStack(spacing: 8) {
-                        Text(proposal.label).font(.subheadline).foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        Text(proposal.from)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .strikethrough()
-                        Image(systemName: "arrow.right")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                        Text(proposal.to).font(.subheadline.weight(.semibold))
-                    }
+            ForEach(proposals) { proposal in
+                HStack(spacing: 8) {
+                    Text(proposal.label).font(.subheadline).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(proposal.from)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .strikethrough()
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(proposal.to).font(.subheadline.weight(.semibold))
                 }
-
-                Button {
-                    apply()
-                } label: {
-                    Label(
-                        proposals.count == 1 ? "Apply This Change" : "Apply These Changes",
-                        systemImage: "checkmark"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Theme.brandGradient, in: .capsule)
-                }
-                .buttonStyle(.plain)
-                .disabled(isApplying)
-                .opacity(isApplying ? 0.5 : 1)
             }
-            .cardSurface(padding: 18)
+
+            Button {
+                apply()
+            } label: {
+                Label(
+                    proposals.isEmpty ? "Save This Check" : "Save Check and Apply",
+                    systemImage: "checkmark"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(Theme.brandGradient, in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .disabled(isApplying)
+            .opacity(isApplying ? 0.5 : 1)
         }
+        .cardSurface(padding: 18)
     }
 
     private func apply() {
-        let updated = device.applying(proposals)
+        guard case .done(let check) = phase else { return }
+        let updated = device.recording(check, proposals: proposals)
         isApplying = true
         Task {
             await onApply(updated)
@@ -279,6 +306,7 @@ struct BYODCheckSheet: View {
 
 /// Hosts T-Mobile's BYOD page and reports what it hears back.
 private struct BYODWebView {
+    let carrier: Carrier
     let imei: String
     let onResult: (BYODCheck) -> Void
     /// Automation couldn't drive the form; the page needs a human.
@@ -286,10 +314,9 @@ private struct BYODWebView {
     let onFailed: (String) -> Void
     let onStarted: () -> Void
 
-    static let pageURL = URL(string: "https://www.t-mobile.com/commerce/bring-your-own-phone")!
-
     func makeCoordinator() -> BYODCoordinator {
         BYODCoordinator(
+            carrier: carrier,
             imei: imei,
             onResult: onResult,
             onNeedsHand: onNeedsHand,
@@ -303,7 +330,7 @@ private struct BYODWebView {
         controller.add(coordinator, name: BYODCoordinator.channel)
         controller.addUserScript(
             WKUserScript(
-                source: BYODCoordinator.interceptScript,
+                source: BYODCoordinator.interceptScript(for: carrier),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false
             )
@@ -317,7 +344,7 @@ private struct BYODWebView {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = coordinator
         coordinator.webView = webView
-        webView.load(URLRequest(url: Self.pageURL))
+        webView.load(URLRequest(url: carrier.pageURL))
         return webView
     }
 }
@@ -346,6 +373,7 @@ extension BYODWebView: NSViewRepresentable {
 final class BYODCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     static let channel = "byod"
 
+    private let carrier: Carrier
     private let imei: String
     private let onResult: (BYODCheck) -> Void
     private let onNeedsHand: (String) -> Void
@@ -357,12 +385,14 @@ final class BYODCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private var hasDriven = false
 
     init(
+        carrier: Carrier,
         imei: String,
         onResult: @escaping (BYODCheck) -> Void,
         onNeedsHand: @escaping (String) -> Void,
         onFailed: @escaping (String) -> Void,
         onStarted: @escaping () -> Void
     ) {
+        self.carrier = carrier
         self.imei = imei
         self.onResult = onResult
         self.onNeedsHand = onNeedsHand
@@ -385,7 +415,12 @@ final class BYODCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHand
         hasDriven = true
         onStarted()
 
-        webView.evaluateJavaScript(Self.driveScript(imei: imei)) { value, error in
+        // Only T-Mobile's form is driven. The other two are completed by the
+        // person in front of them — the interceptor reads the answer either
+        // way, which is the whole reason it is installed separately.
+        guard let script = Self.driveScript(for: carrier, imei: imei) else { return }
+
+        webView.evaluateJavaScript(script) { value, error in
             if let error {
                 self.onNeedsHand("The page loaded but wouldn't take the IMEI (\(error.localizedDescription)).")
                 return
@@ -426,11 +461,11 @@ final class BYODCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHand
                   let data = text.data(using: .utf8),
                   let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else {
-                onFailed("T-Mobile answered, but not with a result we could read (HTTP \(status)).")
+                onFailed("\(carrier.displayName) answered, but not with a result we could read (HTTP \(status)).")
                 return
             }
             hasResult = true
-            onResult(BYODCheck(payload: payload))
+            onResult(BYODCheck(carrier: carrier, payload: payload))
 
         case "needsHand":
             guard !hasResult else { return }
@@ -449,12 +484,12 @@ extension BYODCoordinator {
     /// Wraps `fetch` and `XMLHttpRequest` before the page's own code runs, so
     /// the BYOD response is seen however it is fetched — and whether the form
     /// was driven by us or filled in by hand.
-    static let interceptScript = """
+    static func interceptScript(for carrier: Carrier) -> String { """
     (function () {
       if (window.__drByodHooked) { return; }
       window.__drByodHooked = true;
 
-      var MATCH = '/self-service-shop/v1/byod-check';
+      var MATCH = '\(carrier.endpointFragment)';
       function send(payload) {
         try { window.webkit.messageHandlers.byod.postMessage(payload); } catch (e) {}
       }
@@ -494,7 +529,7 @@ extension BYODCoordinator {
         return send_.apply(this, arguments);
       };
     })();
-    """
+    """ }
 
     /// Fills the form and presses their button.
     ///
@@ -504,12 +539,18 @@ extension BYODCoordinator {
     /// own validation accepts the number, which makes waiting for it to enable
     /// a far better readiness signal than a fixed delay: if it enables, the
     /// value landed intact.
-    static func driveScript(imei: String) -> String {
+    static func driveScript(for carrier: Carrier, imei: String) -> String? {
+        guard
+            carrier.runsUnattended,
+            let inputSelector = carrier.imeiInputSelector,
+            let buttonSelector = carrier.submitButtonSelector
+        else { return nil }
+
         let safe = imei.filter(\.isNumber)
         return """
         (function (imei) {
-          var input = document.querySelector('#field-eSim-imei-search');
-          var button = document.querySelector('#eSim-imei-compatibility-check-button');
+          var input = document.querySelector('\(inputSelector)');
+          var button = document.querySelector('\(buttonSelector)');
           if (!input || !button) { return 'missing'; }
 
           var setter = Object.getOwnPropertyDescriptor(

@@ -15,7 +15,7 @@ struct DeviceDetailView: View {
     @State private var showingEditor = false
     @State private var copied = false
     @State private var confirmingDelete = false
-    @State private var showingBYOD = false
+    @State private var byodCarrier: Carrier?
 
     /// Always read through the store so edits reflect immediately.
     private var current: Device {
@@ -56,8 +56,8 @@ struct DeviceDetailView: View {
         .sheet(isPresented: $showingEditor) {
             DeviceFormView(mode: .edit(current)).macSheetFrame()
         }
-        .sheet(isPresented: $showingBYOD) {
-            BYODCheckSheet(device: current) { updated in
+        .sheet(item: $byodCarrier) { carrier in
+            BYODCheckSheet(device: current, carrier: carrier) { updated in
                 await store.update(updated)
             }
             .macSheetFrame(minWidth: 620, minHeight: 720)
@@ -75,37 +75,68 @@ struct DeviceDetailView: View {
 
     // MARK: - BYOD
 
-    /// T-Mobile's public compatibility check for this IMEI. Offered on every
-    /// unit with a valid one — what the network will and won't take is the
-    /// question that decides whether a handset is worth anything here.
+    /// The carrier compatibility checks. Offered on every unit with a valid
+    /// IMEI — what a network will and won't take is the question that decides
+    /// whether a handset is worth anything here.
+    ///
+    /// Each carrier is its own row because each is its own answer: a unit can
+    /// be fine on AT&T and blocked on T-Mobile, and one check must never be
+    /// read as covering the others.
     private var byodCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
-                title: "Carrier check",
-                subtitle: "Ask T-Mobile whether this IMEI can come onto their network",
+                title: "Carrier checks",
+                subtitle: "Ask a carrier whether this IMEI can come onto their network",
                 symbol: "antenna.radiowaves.left.and.right"
             )
-
-            Button {
-                showingBYOD = true
-            } label: {
-                Label("Check T-Mobile BYOD", systemImage: "arrow.up.forward.app.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.secondary.opacity(0.15), in: .capsule)
-            }
-            .buttonStyle(.plain)
-            .disabled(!IMEI.isValid(current.imei))
-            .opacity(IMEI.isValid(current.imei) ? 1 : 0.45)
 
             if !IMEI.isValid(current.imei) {
                 Text("Needs a valid 15-digit IMEI.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else {
+                ForEach(Carrier.allCases) { carrier in
+                    carrierRow(carrier)
+                    if carrier != Carrier.allCases.last { Divider() }
+                }
             }
         }
         .cardSurface(padding: 18)
+    }
+
+    @ViewBuilder
+    private func carrierRow(_ carrier: Carrier) -> some View {
+        let record = current.check(from: carrier)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(carrier.displayName).font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Button(record == nil ? "Check" : "Re-check") { byodCarrier = carrier }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+            }
+
+            // A verdict without its date is worthless: a check from six months
+            // ago is a different fact from one taken this morning.
+            if let record, let checkedAt = record.checkedAt {
+                Text("\(record.verdict.isEmpty ? "Checked" : record.verdict) · \(checkedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption)
+                    .foregroundStyle(record.verdict.lowercased().contains("not") ? .red : .green)
+                let extras = [record.blockStatus, record.lockStatus, record.deviceName]
+                    .filter { !$0.isEmpty }
+                if !extras.isEmpty {
+                    Text(extras.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text(carrier.approach)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     // MARK: - Header

@@ -80,6 +80,20 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     var usedAt: Date?
     var billingCycleAt: Date?
 
+    // MARK: Carrier checks
+
+    /// The last verdict from each carrier, keyed by `Carrier.rawValue`.
+    ///
+    /// A map rather than one set of fields, because a unit's AT&T answer and
+    /// its T-Mobile answer are independent facts and checking one must not
+    /// erase the other.
+    ///
+    /// Deliberately separate from `blacklist` and `lock` — those are what this
+    /// inventory asserts, these are what a carrier reported on a given day.
+    /// Folding them together would let a stale check outrank a human
+    /// correction, and lose the ability to say "we checked and it disagreed".
+    var byodChecks: [String: CarrierCheckRecord] = [:]
+
     enum CodingKeys: String, CodingKey {
         case id, imei, make, model, activation, blacklist, storage, color, status
         case country, carrier, remark, iccid
@@ -99,6 +113,7 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
         case discoveredAt = "discovered_at"
         case usedAt = "used_at"
         case billingCycleAt = "billing_cycle_at"
+        case byodChecks = "byod_checks"
     }
 
     static func blank() -> Device {
@@ -172,6 +187,16 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     /// Whether this unit can still be claimed against.
     var isAvailable: Bool { availability == .free }
 
+    /// This unit's last verdict from one carrier, if it has ever been checked.
+    func check(from carrier: Carrier) -> CarrierCheckRecord? {
+        byodChecks[carrier.rawValue]
+    }
+
+    /// Carriers that have answered about this unit, in a stable order.
+    var checkedCarriers: [Carrier] {
+        Carrier.allCases.filter { byodChecks[$0.rawValue] != nil }
+    }
+
     /// Identity of the claim this unit belongs to, or nil when it is free.
     /// A person can hold more than one claim, so the reference is part of it.
     var claimKey: ClaimKey? {
@@ -213,6 +238,7 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
             "claimed_by": claimedBy,
             "claim_reference": claimReference,
             "is_non_us": isNonUS,
+            "byod_checks": byodChecks.mapValues(\.payload),
         ]
 
         // Optional timestamps are omitted rather than sent as null: the PATCH
@@ -285,6 +311,10 @@ nonisolated extension Device {
         discoveredAt = try container.decodeIfPresent(Date.self, forKey: .discoveredAt)
         usedAt = try container.decodeIfPresent(Date.self, forKey: .usedAt)
         billingCycleAt = try container.decodeIfPresent(Date.self, forKey: .billingCycleAt)
+
+        byodChecks = try container.decodeIfPresent(
+            [String: CarrierCheckRecord].self, forKey: .byodChecks
+        ) ?? [:]
     }
 }
 

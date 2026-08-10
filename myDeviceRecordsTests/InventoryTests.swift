@@ -1173,7 +1173,7 @@ struct BYODTests {
         "validEid": true,
     ]
 
-    private static var check: BYODCheck { BYODCheck(payload: payload) }
+    private static var check: BYODCheck { BYODCheck(carrier: .tmobile, payload: payload) }
 
     @Test("Unwraps the self-named nesting and the mixed boolean spellings")
     func decoding() {
@@ -1205,7 +1205,7 @@ struct BYODTests {
 
     @Test("An empty payload asserts nothing")
     func emptyPayload() {
-        let blank = BYODCheck(payload: [:])
+        let blank = BYODCheck(carrier: .tmobile, payload: [:])
         #expect(blank.isCompatible == nil)
         #expect(blank.isBlocked == nil)
         #expect(blank.lock == nil)
@@ -1273,8 +1273,221 @@ struct BYODTests {
     func blockedIsBlacklisted() {
         var payload = Self.payload
         payload["blockStatus"] = ["blockStatus": "BLOCKED"]
-        let check = BYODCheck(payload: payload)
+        let check = BYODCheck(carrier: .tmobile, payload: payload)
         #expect(check.isBlocked == true)
         #expect(check.blacklist == .blacklisted)
+    }
+}
+
+// MARK: - Keeping a carrier check
+
+@Suite("Carrier check persistence")
+struct BYODPersistenceTests {
+
+    private static let check = BYODCheck(carrier: .tmobile, payload: [
+        "blockStatus": ["blockStatus": "UNBLOCKED"],
+        "lockStatus": ["lockStatus": "LOCKED"],
+        "networkCompatibility": [
+            "compatibility": "Fully Compatible",
+            "deviceManufacturer": "Samsung",
+            "deviceMarketingName": "Galaxy S25 Ultra",
+        ],
+    ])
+
+    @Test("Recording a check stamps the verdict and the date under its carrier")
+    func recordsVerdict() {
+        let when = Date(timeIntervalSince1970: 1_780_000_000)
+        let device = makeDevice().recording(Self.check, at: when)
+        let record = device.check(from: .tmobile)
+
+        #expect(record?.checkedAt == when)
+        #expect(record?.verdict == "Fully Compatible")
+        #expect(record?.blockStatus == "UNBLOCKED")
+        #expect(record?.lockStatus == "LOCKED")
+        #expect(record?.deviceName == "Samsung Galaxy S25 Ultra")
+        // Nothing was written for a carrier that wasn't asked.
+        #expect(device.check(from: .att) == nil)
+    }
+
+    /// The whole reason the verdicts are a map: a unit can be fine on one
+    /// network and blocked on another, and checking one must not erase the
+    /// other's answer.
+    @Test("One carrier's answer never overwrites another's")
+    func carriersAreIndependent() {
+        let att = BYODCheck(carrier: .att, payload: [
+            "content": ["deviceDetails": ["deviceFriendlyName": "Samsung Galaxy S26 Ultra - 256GB - Black", "make": "SAMSNG"]],
+        ])
+
+        let device = makeDevice()
+            .recording(Self.check)
+            .recording(att)
+
+        #expect(device.check(from: .tmobile)?.verdict == "Fully Compatible")
+        #expect(device.check(from: .att)?.verdict == "Compatible")
+        #expect(device.checkedCarriers == [.tmobile, .att])
+    }
+
+    /// "We checked and it agreed" is a fact worth keeping — without it the same
+    /// unit gets re-checked forever.
+    @Test("A check that changes nothing is still recorded")
+    func recordsEvenWhenNothingChanges() {
+        let device = makeDevice(
+            make: .samsung, model: .galaxyS25Ultra, storage: .gb256,
+            blacklist: .clean, lock: .locked
+        )
+        #expect(Self.check.proposals(for: device).isEmpty)
+
+        let recorded = device.recording(Self.check)
+        #expect(recorded.check(from: .tmobile)?.checkedAt != nil)
+        #expect(recorded.check(from: .tmobile)?.verdict == "Fully Compatible")
+    }
+
+    @Test("Recording carries accepted proposals through with it")
+    func recordsWithProposals() {
+        let device = makeDevice(blacklist: .unknown, lock: .unlocked)
+        let recorded = device.recording(Self.check, proposals: Self.check.proposals(for: device))
+
+        #expect(recorded.lock == .locked)
+        #expect(recorded.blacklist == .clean)
+        #expect(recorded.check(from: .tmobile)?.checkedAt != nil)
+    }
+
+    /// The verdict is a carrier's report on a day, not something the inventory
+    /// asserts — the two must not be collapsed into one field.
+    @Test("The stored verdict stays separate from lock and blacklist")
+    func verdictIsNotTheRecord() {
+        // Accept the check, then correct the record by hand afterwards.
+        var device = makeDevice(lock: .unlocked).recording(Self.check, proposals: [])
+        device.lock = .unlocked
+
+        // The record says unlocked; the stored verdict still says T-Mobile
+        // reported LOCKED, and both facts survive.
+        #expect(device.lock == .unlocked)
+        #expect(device.check(from: .tmobile)?.lockStatus == "LOCKED")
+    }
+
+    @Test("The verdict round-trips through the wire format")
+    func wireFormat() throws {
+        let when = Date(timeIntervalSince1970: 1_780_000_000)
+        let payload = makeDevice().recording(Self.check, at: when).writePayload
+        let checks = try #require(payload["byod_checks"] as? [String: [String: Any]])
+        let tmobile = try #require(checks["tmobile"])
+
+        #expect(tmobile["verdict"] as? String == "Fully Compatible")
+        #expect(tmobile["block_status"] as? String == "UNBLOCKED")
+        #expect(tmobile["lock_status"] as? String == "LOCKED")
+        #expect(tmobile["device_name"] as? String == "Samsung Galaxy S25 Ultra")
+        #expect(tmobile["checked_at"] != nil)
+    }
+
+    /// A record cached or served before these columns existed must still load.
+    @Test("A payload with no check decodes to an unchecked record")
+    func decodesWithoutCheck() throws {
+        let json = """
+        {
+          "model": "galaxy_s25_ultra", "activation": "active", "blacklist": "clean",
+          "storage": "gb_256", "color": "unknown", "lock_state": "unlocked",
+          "status": "not_installed", "country": "USA", "carrier": "", "remark": "",
+          "is_used": false, "id": "7AE4F459-F3E7-4F12-A763-DA3A45F510C0",
+          "imei": "351205742569858", "date_added": "2026-07-31T22:12:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let device = try decoder.decode(Device.self, from: json)
+
+        #expect(device.byodChecks.isEmpty)
+        #expect(device.check(from: .tmobile) == nil)
+    }
+}
+
+// MARK: - The other two carriers
+
+@Suite("AT&T and Verizon")
+struct OtherCarrierTests {
+
+    /// AT&T states the handset only in `deviceFriendlyName`; their `make` is a
+    /// stock code and `model` a hardware SKU.
+    @Test("Reads AT&T's friendly name into make, model, capacity and colour")
+    func attIdentification() {
+        let check = BYODCheck(carrier: .att, payload: [
+            "content": [
+                "simDetails": [["simType": "esim", "default": false]],
+                "deviceDetails": [
+                    "imei": "350687015256480",
+                    "make": "SAMSNG",
+                    "model": "SM-S948U1",
+                    "eid": "KNiuBwBO",
+                    "deviceCategoryType": "Phone",
+                    "deviceFriendlyName": "Samsung Galaxy S26 Ultra - 256GB - Black",
+                ],
+            ],
+        ])
+
+        #expect(check.compatibility == "Compatible")
+        #expect(check.manufacturer == "Samsung")
+        #expect(check.marketingName == "Galaxy S26 Ultra")
+        #expect(check.deviceMemory == "256")
+        #expect(check.deviceColor == "Black")
+        #expect(check.esimSupported == true)
+        // The name parses cleanly enough to match our own model list.
+        #expect(check.model == .galaxyS26Ultra)
+        #expect(check.storage == .gb256)
+    }
+
+    /// A handset AT&T won't take comes back with no deviceDetails at all.
+    @Test("An unidentified handset reads as not compatible")
+    func attRejection() {
+        let check = BYODCheck(carrier: .att, payload: ["content": [:]])
+        #expect(check.compatibility == "Not compatible")
+        #expect(check.isCompatible == false)
+    }
+
+    @Test("Reads Verizon's device info")
+    func verizonIdentification() {
+        let check = BYODCheck(carrier: .verizon, payload: [
+            "serviceHeader": ["statusMsg": "SUCCESS", "statusCode": "00"],
+            "serviceBody": ["serviceResponse": ["context": ["deviceInfo": [
+                "deviceESimCompatible": "true",
+                "deviceDisplayName": "SAM GS25 ULTRA US",
+                "make": "Samsung",
+                "imei1": "358574633980711",
+                "smartPhone": true,
+                "devicePlanCompatible": true,
+            ]]]],
+        ])
+
+        #expect(check.compatibility == "Compatible")
+        #expect(check.manufacturer == "Samsung")
+        #expect(check.esimSupported == true)
+        #expect(check.deviceType == "Phone")
+        // Their display name is internal shorthand, not a marketing name, so
+        // it must not be mistaken for one of our models.
+        #expect(check.marketingName == "SAM GS25 ULTRA US")
+        #expect(check.model == nil)
+    }
+
+    /// Neither reports block or lock status, so neither may ever propose a
+    /// change to the two fields T-Mobile is authoritative on.
+    @Test("Neither proposes a blacklist or lock change")
+    func noBlockOrLockProposals() {
+        let device = makeDevice(make: .other, model: .other, blacklist: .unknown, lock: .unlocked)
+
+        for check in [
+            BYODCheck(carrier: .att, payload: ["content": ["deviceDetails": [
+                "make": "SAMSNG", "deviceFriendlyName": "Samsung Galaxy S26 Ultra - 256GB - Black",
+            ]]]),
+            BYODCheck(carrier: .verizon, payload: [
+                "serviceHeader": ["statusCode": "00"],
+                "serviceBody": ["serviceResponse": ["context": ["deviceInfo": [
+                    "make": "Samsung", "devicePlanCompatible": true,
+                ]]]],
+            ]),
+        ] {
+            let labels = check.proposals(for: device).map(\.label)
+            #expect(!labels.contains("Blacklist"))
+            #expect(!labels.contains("SIM lock"))
+        }
     }
 }

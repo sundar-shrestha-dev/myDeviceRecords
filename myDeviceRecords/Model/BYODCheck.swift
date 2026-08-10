@@ -15,6 +15,7 @@
 import Foundation
 
 nonisolated struct BYODCheck: Hashable, Sendable {
+    var carrier: Carrier = .tmobile
     var imei: String = ""
     var compatibility: String = ""
     var manufacturer: String = ""
@@ -95,9 +96,20 @@ nonisolated struct BYODCheck: Hashable, Sendable {
 // MARK: - Decoding
 
 nonisolated extension BYODCheck {
-    /// Reads T-Mobile's payload. Nothing is required — a missing field is a
-    /// field they didn't send, not a broken response.
-    init(payload: [String: Any]) {
+    /// Reads whichever carrier answered. Nothing is required — a missing field
+    /// is a field they didn't send, not a broken response.
+    init(carrier: Carrier, payload: [String: Any]) {
+        self.init()
+        self.carrier = carrier
+        switch carrier {
+        case .tmobile: readTMobile(payload)
+        case .att: readATT(payload)
+        case .verizon: readVerizon(payload)
+        }
+    }
+
+    /// T-Mobile is the only one of the three that reports block and lock.
+    private mutating func readTMobile(_ payload: [String: Any]) {
         imei = Self.string(payload["imei"])
 
         let network = payload["networkCompatibility"] as? [String: Any] ?? [:]
@@ -117,6 +129,105 @@ nonisolated extension BYODCheck {
         serviceUp = Self.flag(payload["serviceUp"])
         validEid = Self.flag(payload["validEid"])
     }
+
+    /// AT&T answers by *identifying* the handset, or by not identifying it.
+    ///
+    /// There is no compatibility verdict in their response and no block or
+    /// lock status: a handset they will take comes back with `deviceDetails`,
+    /// one they won't comes back without. So the identification is the
+    /// verdict, and the fields they don't report stay blank rather than being
+    /// guessed at — "not reported" has to remain distinguishable from
+    /// "checked and clear".
+    private mutating func readATT(_ payload: [String: Any]) {
+        let content = payload["content"] as? [String: Any] ?? [:]
+        guard let details = content["deviceDetails"] as? [String: Any], !details.isEmpty else {
+            compatibility = "Not compatible"
+            return
+        }
+
+        compatibility = "Compatible"
+        imei = Self.string(details["imei"])
+        deviceType = Self.string(details["deviceCategoryType"])
+        if !Self.string(details["eid"]).isEmpty { validEid = true }
+
+        // Their `make` is a stock code ("SAMSNG") and `model` a hardware SKU
+        // ("SM-S948U1"). The only readable description is the friendly name:
+        // "Samsung Galaxy S26 Ultra - 256GB - Black".
+        var name = Self.string(details["deviceFriendlyName"])
+        var maker = Self.attMakes[Self.string(details["make"]).uppercased()] ?? ""
+
+        let parts = name.components(separatedBy: " - ").map { $0.trimmed }
+        if parts.count >= 2 {
+            name = parts[0]
+            for part in parts.dropFirst() {
+                let upper = part.uppercased()
+                if upper.hasSuffix("GB") || upper.hasSuffix("TB") {
+                    deviceMemory = part.filter(\.isNumber)
+                } else {
+                    deviceColor = part
+                }
+            }
+        }
+
+        if maker.isEmpty { maker = name.components(separatedBy: " ").first ?? "" }
+        // The friendly name leads with the maker; taking it off leaves the
+        // marketing name our model list is written in.
+        if name.lowercased().hasPrefix(maker.lowercased()) {
+            name = String(name.dropFirst(maker.count)).trimmed
+        }
+        manufacturer = maker
+        marketingName = name
+
+        if let sims = content["simDetails"] as? [[String: Any]] {
+            let types = sims.map { Self.string($0["simType"]).lowercased() }
+                .filter { !$0.isEmpty }
+            if !types.isEmpty {
+                simType = types.joined(separator: ", ")
+                esimSupported = types.contains { $0.contains("esim") }
+            }
+        }
+    }
+
+    /// Verizon reports plan compatibility and eSIM, but not block or lock.
+    private mutating func readVerizon(_ payload: [String: Any]) {
+        let header = payload["serviceHeader"] as? [String: Any] ?? [:]
+        let succeeded = Self.string(header["statusCode"]) == "00"
+        if succeeded { serviceUp = true }
+
+        let body = payload["serviceBody"] as? [String: Any] ?? [:]
+        let response = body["serviceResponse"] as? [String: Any] ?? [:]
+        let context = response["context"] as? [String: Any] ?? [:]
+        guard let info = context["deviceInfo"] as? [String: Any], !info.isEmpty else {
+            if succeeded { compatibility = "Not compatible" }
+            return
+        }
+
+        switch info["devicePlanCompatible"] as? Bool {
+        case true: compatibility = "Compatible"
+        case false: compatibility = "Not compatible"
+        default: compatibility = "Recognised"
+        }
+
+        imei = Self.string(info["imei1"])
+        manufacturer = Self.string(info["make"])
+        // Their shorthand — "SAM GS25 ULTRA US" — not a marketing name. It is
+        // the only description they give, so it is shown as-is; it will not
+        // match our model list, and nothing treats it as authoritative.
+        let display = Self.string(info["deviceDisplayName"])
+        marketingName = display.isEmpty ? Self.string(info["skuDisplayName"]) : display
+        deviceMemory = Self.string(info["capacity"])
+        esimSupported = Self.flag(info["deviceESimCompatible"])
+
+        if info["smartPhone"] as? Bool == true { deviceType = "Phone" }
+        else if info["smartWatch"] as? Bool == true { deviceType = "Watch" }
+        else if info["dataDevice"] as? Bool == true { deviceType = "Data device" }
+    }
+
+    /// AT&T's stock codes for the makers this inventory carries.
+    fileprivate static let attMakes: [String: String] = [
+        "SAMSNG": "Samsung", "APPLE": "Apple",
+        "GOOGLE": "Google", "MOTOROLA": "Motorola", "MOTO": "Motorola",
+    ]
 
     private static func string(_ value: Any?) -> String {
         switch value {
@@ -304,6 +415,27 @@ nonisolated extension BYODCheck {
 }
 
 nonisolated extension Device {
+    /// Returns a copy carrying this verdict, plus any accepted proposals.
+    ///
+    /// The check is stamped whether or not anything else changed — "we checked
+    /// and it agreed" is a fact worth keeping, and it is the only thing that
+    /// stops the same unit being re-checked forever.
+    func recording(_ check: BYODCheck, proposals: [BYODProposal] = [], at date: Date = Date()) -> Device {
+        var updated = applying(proposals)
+        // Filed under its own carrier: checking AT&T must not erase what
+        // T-Mobile said.
+        updated.byodChecks[check.carrier.rawValue] = CarrierCheckRecord(
+            checkedAt: date,
+            verdict: check.compatibility,
+            blockStatus: check.blockStatus,
+            lockStatus: check.lockStatus,
+            deviceName: [check.manufacturer, check.marketingName]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        )
+        return updated
+    }
+
     /// Returns a copy with the given proposals applied.
     func applying(_ proposals: [BYODProposal]) -> Device {
         var updated = self
