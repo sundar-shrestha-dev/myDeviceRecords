@@ -20,45 +20,22 @@ nonisolated struct DevicePage: Decodable {
     let total: Int
     let limit: Int
     let offset: Int
-}
-
-/// `GET /v1/stats/overview` — used to cross-check the locally computed
-/// dashboard figures and to show server totals before the full list arrives.
-nonisolated struct ServerOverview: Decodable {
-    let total: Int
-    let active: Int
-    let available: Int
-    let claimed: Int
-    let installed: Int
-    let blacklisted: Int
-    let locked: Int
-    let used: Int
-    let flagged: Int
-    let deploymentRate: Double
-    let healthScore: Int
-
-    // Fleet composition. Non-Apple units carry a line and a holder, which the
-    // Apple sheet never recorded, so those get their own headline numbers.
-    let apple: Int
-    let nonApple: Int
-    let assigned: Int
-    let withLine: Int
-
-    // Reward pipeline. `free` is the headline number: what is left to claim.
-    let free: Int
-    let reserved: Int
-    let rewardClaimed: Int
-    let ineligible: Int
+    /// The database clock when the page was read. Passed back as
+    /// `updated_since` on the next sync so a fast phone clock can't skip edits.
+    let serverTime: Date?
 
     enum CodingKeys: String, CodingKey {
-        case total, active, available, claimed, installed, blacklisted, locked, used, flagged
-        case apple, assigned, free, reserved, ineligible
-        case deploymentRate = "deployment_rate"
-        case healthScore = "health_score"
-        case nonApple = "non_apple"
-        case withLine = "with_line"
-        case rewardClaimed = "reward_claimed"
+        case items, total, limit, offset
+        case serverTime = "server_time"
     }
+}
+
+/// A full or incremental pull of the inventory.
+nonisolated struct DeviceSync: Sendable {
+    let items: [Device]
+    let serverTime: Date?
+    /// False when the server returned only rows changed since a cursor.
+    let isComplete: Bool
 }
 
 /// `POST /v1/devices/reward` — the result of moving a set of units through the
@@ -76,6 +53,12 @@ nonisolated struct RewardResult: Decodable {
     }
 }
 
+/// `/v1/devices/bulk/*` — every unit the batch touched, as the server now has it.
+nonisolated struct BulkResult: Decodable {
+    let updated: Int
+    let items: [Device]
+}
+
 nonisolated struct ServerHealth: Decodable {
     let status: String
     let database: String
@@ -85,32 +68,59 @@ nonisolated struct ServerHealth: Decodable {
 
 enum InventoryAPI {
     private static var client: APIClient { .shared }
+    private static let pageSize = 500
+
+    private static let wireDate: Date.ISO8601FormatStyle =
+        .init(includingFractionalSeconds: true)
+
+    // MARK: Sync
 
     /// Every device. The API caps `limit` at 500, so pages are walked until
     /// the reported total is covered — the inventory is small, and a partial
     /// list would silently corrupt every dashboard aggregate.
-    static func fetchAllDevices() async throws -> [Device] {
+    static func fetchAllDevices() async throws -> DeviceSync {
+        let (items, serverTime) = try await walk(query: [])
+        return DeviceSync(items: items, serverTime: serverTime, isComplete: true)
+    }
+
+    /// Only what changed since `cursor`, trashed units included so the caller
+    /// can drop them. The cursor is the server's own clock from the previous
+    /// response, never this device's.
+    static func fetchChanges(since cursor: Date) async throws -> DeviceSync {
+        let (items, serverTime) = try await walk(query: [
+            URLQueryItem(name: "updated_since", value: wireDate.format(cursor)),
+            URLQueryItem(name: "include_deleted", value: "true"),
+        ])
+        return DeviceSync(items: items, serverTime: serverTime, isComplete: false)
+    }
+
+    private static func walk(query: [URLQueryItem]) async throws -> ([Device], Date?) {
         var collected: [Device] = []
         var offset = 0
-        let pageSize = 500
+        var serverTime: Date?
 
         while true {
             let page: DevicePage = try await client.get(
                 "/v1/devices",
-                query: [
+                query: query + [
                     URLQueryItem(name: "limit", value: String(pageSize)),
                     URLQueryItem(name: "offset", value: String(offset)),
                     URLQueryItem(name: "sort", value: "newest"),
                 ]
             )
             collected.append(contentsOf: page.items)
+            // The first page's clock is the safe cursor: anything written
+            // while later pages were being read is at or after it.
+            if serverTime == nil { serverTime = page.serverTime }
 
             offset += pageSize
             if collected.count >= page.total || page.items.isEmpty { break }
         }
 
-        return collected
+        return (collected, serverTime)
     }
+
+    // MARK: Single unit
 
     static func create(_ device: Device) async throws -> Device {
         try await client.post("/v1/devices", json: device.writePayload)
@@ -127,8 +137,68 @@ enum InventoryAPI {
         )
     }
 
+    /// Moves the unit to the server's trash — recoverable with `restore`.
     static func delete(_ device: Device) async throws {
         try await client.delete("/v1/devices/\(device.id.uuidString)")
+    }
+
+    /// Everything that has happened to one unit, newest first. Works for a
+    /// unit in the trash too.
+    static func history(for deviceID: UUID, limit: Int = 100) async throws -> [DeviceEvent] {
+        try await client.get(
+            "/v1/devices/\(deviceID.uuidString)/history",
+            query: [URLQueryItem(name: "limit", value: String(limit))]
+        )
+    }
+
+    // MARK: Bulk
+
+    /// One status across a set, in one transaction. The server refuses the
+    /// whole batch — 404 — if any id is unknown, so a half-applied change
+    /// can't happen.
+    static func setStatus(_ status: DeviceStatus, for devices: [Device]) async throws -> BulkResult {
+        try await client.post(
+            "/v1/devices/bulk/status",
+            json: ["device_ids": devices.map(\.id.uuidString), "status": status.rawValue]
+        )
+    }
+
+    /// The same field values across a set. `changes` uses the wire field
+    /// names; the server ignores identity and reward fields by design.
+    static func update(_ devices: [Device], changes: [String: Any]) async throws -> BulkResult {
+        var payload = changes
+        payload["device_ids"] = devices.map(\.id.uuidString)
+        return try await client.patch("/v1/devices/bulk", json: payload)
+    }
+
+    static func delete(_ devices: [Device]) async throws -> BulkResult {
+        try await client.post(
+            "/v1/devices/bulk/delete",
+            json: ["device_ids": devices.map(\.id.uuidString)]
+        )
+    }
+
+    // MARK: Trash
+
+    static func fetchTrash() async throws -> [Device] {
+        let page: DevicePage = try await client.get(
+            "/v1/devices/trash",
+            query: [URLQueryItem(name: "limit", value: String(pageSize))]
+        )
+        return page.items
+    }
+
+    static func restore(_ device: Device) async throws -> Device {
+        try await client.post("/v1/devices/\(device.id.uuidString)/restore", json: [:])
+    }
+
+    /// Irreversible. Only accepted for a unit already in the trash.
+    static func purge(_ device: Device) async throws {
+        try await client.delete("/v1/devices/trash/\(device.id.uuidString)")
+    }
+
+    static func emptyTrash() async throws {
+        try await client.delete("/v1/devices/trash")
     }
 
     // MARK: Reward claims
@@ -164,11 +234,52 @@ enum InventoryAPI {
         return try await client.post("/v1/devices/reward", json: payload)
     }
 
-    // MARK: Aggregates
+    // MARK: Activity
 
-    static func overview() async throws -> ServerOverview {
-        try await client.get("/v1/stats/overview")
+    /// The audit trail across the inventory, newest first.
+    static func activity(
+        kinds: [DeviceEvent.Kind] = [],
+        actor: String? = nil,
+        limit: Int = 100,
+        offset: Int = 0
+    ) async throws -> DeviceEventPage {
+        var query = [
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "offset", value: String(offset)),
+        ]
+        query += kinds.map { URLQueryItem(name: "event", value: $0.rawValue) }
+        if let actor, !actor.isEmpty { query.append(URLQueryItem(name: "actor", value: actor)) }
+        return try await client.get("/v1/activity", query: query)
     }
+
+    // MARK: Saved views
+
+    static func fetchViews() async throws -> [SavedView] {
+        try await client.get("/v1/views")
+    }
+
+    static func createView(name: String, query: DeviceQuery, position: Int) async throws -> SavedView {
+        try await client.post(
+            "/v1/views",
+            json: ["name": name.trimmed, "query": query.jsonObject, "position": position]
+        )
+    }
+
+    static func updateView(
+        _ view: SavedView, name: String? = nil, query: DeviceQuery? = nil, position: Int? = nil
+    ) async throws -> SavedView {
+        var payload: [String: Any] = [:]
+        if let name { payload["name"] = name.trimmed }
+        if let query { payload["query"] = query.jsonObject }
+        if let position { payload["position"] = position }
+        return try await client.patch("/v1/views/\(view.id.uuidString)", json: payload)
+    }
+
+    static func deleteView(_ view: SavedView) async throws {
+        try await client.delete("/v1/views/\(view.id.uuidString)")
+    }
+
+    // MARK: Server
 
     /// Unauthenticated on the server, and must stay unauthenticated here: the
     /// Test Connection button is reachable from the login screen, so requiring

@@ -47,6 +47,17 @@ final class InventoryStore {
     private(set) var hasLoadedFromServer = false
     var lastError: String?
 
+    /// The server's clock at the last successful pull. Later refreshes ask
+    /// only for what changed since — see `fetch()`.
+    private var syncCursor: Date?
+
+    /// Units in the server's trash. Loaded on demand by the Recently Deleted
+    /// screen, not on every sync — it is admin-only and rarely looked at.
+    private(set) var trash: [Device] = []
+
+    /// This account's saved views, in the order they chose.
+    private(set) var savedViews: [SavedView] = []
+
     // MARK: Lifecycle
 
     init(devices: [Device]? = nil) {
@@ -57,6 +68,7 @@ final class InventoryStore {
             self.query = Persistence.loadQuery() ?? DeviceQuery()
             if let cached = Persistence.loadDevices() {
                 self.devices = cached
+                self.syncCursor = Persistence.loadSyncCursor()
             }
         }
         rebuildIndex()
@@ -83,26 +95,68 @@ final class InventoryStore {
         await fetch()
     }
 
-    func refresh() async { await fetch() }
+    /// Pulls what changed since the last sync. Pass `full: true` to discard
+    /// the cursor and reload every record — the escape hatch for a cache that
+    /// has somehow drifted.
+    func refresh(full: Bool = false) async { await fetch(full: full) }
 
-    private func fetch() async {
+    /// Incremental when a cursor exists, full otherwise.
+    ///
+    /// The cursor is the *server's* clock from the previous response, not this
+    /// device's — a phone running a minute fast would otherwise ask for changes
+    /// "since the future" and miss everything. Trashed units come back with
+    /// `deletedAt` set and are dropped from the cache.
+    private func fetch(full: Bool = false) async {
         sync = .loading
         do {
-            let fetched = try await InventoryAPI.fetchAllDevices()
-            devices = fetched
+            let result: DeviceSync
+            if !full, let cursor = syncCursor, !devices.isEmpty {
+                result = try await InventoryAPI.fetchChanges(since: cursor)
+                devices = Self.merge(devices, applying: result.items)
+            } else {
+                result = try await InventoryAPI.fetchAllDevices()
+                devices = result.items.filter { !$0.isDeleted }
+            }
+            syncCursor = result.serverTime ?? syncCursor
             hasLoadedFromServer = true
             sync = .synced(Date())
-            Persistence.saveDevices(fetched)
+            persist()
         } catch {
             let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
             sync = .failed(message, usingCache: !devices.isEmpty)
         }
     }
 
+    /// Applies a delta to the cached list: changed rows replace their cached
+    /// copy, new rows are added, trashed rows are removed. Order is preserved
+    /// for rows already present; new rows go to the front, newest first.
+    nonisolated static func merge(_ current: [Device], applying changes: [Device]) -> [Device] {
+        guard !changes.isEmpty else { return current }
+        let deleted = Set(changes.filter(\.isDeleted).map(\.id))
+        let changed = Dictionary(
+            changes.filter { !$0.isDeleted }.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+
+        var seen = Set<UUID>()
+        var merged: [Device] = []
+        for device in current where !deleted.contains(device.id) {
+            merged.append(changed[device.id] ?? device)
+            seen.insert(device.id)
+        }
+        let added = changed.values
+            .filter { !seen.contains($0.id) }
+            .sorted { $0.dateAdded > $1.dateAdded }
+        return added + merged
+    }
+
     /// Drops everything on sign-out, including the cache — the next account
     /// must not inherit the previous one's inventory.
     func reset() {
         devices = []
+        trash = []
+        savedViews = []
+        syncCursor = nil
         hasLoadedFromServer = false
         sync = .idle
         lastError = nil
@@ -197,6 +251,12 @@ final class InventoryStore {
             // Only stamped the first time: re-marking a unit already in service
             // must not move the date it went out.
             if updated.usedAt == nil { updated.usedAt = stamp }
+            // A unit in someone's hands on a live line is installed, whatever
+            // the pipeline said before. Only stock still at intake is moved —
+            // a claimed or blacklisted unit keeps its more specific status.
+            if updated.status == .notInstalled || updated.status == .inProgress {
+                updated.status = .installed
+            }
             return updated
         }
 
@@ -284,7 +344,178 @@ final class InventoryStore {
         await setStatus(next, for: device)
     }
 
-    private func persist() { Persistence.saveDevices(devices) }
+    // MARK: Bulk
+
+    // Like reward claims, these are not applied optimistically: the server
+    // moves the whole set or none of it, and four rows flipping and snapping
+    // back would misrepresent the one property that makes a batch worth having.
+
+    /// One status across a selection, atomically. Returns true on success.
+    @discardableResult
+    func setStatus(_ status: DeviceStatus, for selection: [Device]) async -> Bool {
+        guard !selection.isEmpty else { return false }
+        do {
+            absorb(try await InventoryAPI.setStatus(status, for: selection).items)
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// The same field values across a selection. `changes` uses wire names —
+    /// see `BulkEditSheet` for what is offered.
+    @discardableResult
+    func update(_ selection: [Device], changes: [String: Any]) async -> Bool {
+        guard !selection.isEmpty, !changes.isEmpty else { return false }
+        do {
+            absorb(try await InventoryAPI.update(selection, changes: changes).items)
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// Moves a selection to the trash. Returns true on success.
+    @discardableResult
+    func delete(_ selection: [Device]) async -> Bool {
+        guard !selection.isEmpty else { return false }
+        do {
+            let result = try await InventoryAPI.delete(selection)
+            let gone = Set(result.items.map(\.id))
+            devices.removeAll { gone.contains($0.id) }
+            trash = result.items + trash.filter { !gone.contains($0.id) }
+            persist()
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// Replaces cached copies with the rows the server returned.
+    private func absorb(_ saved: [Device]) {
+        var updated = devices
+        for row in saved {
+            if let position = updated.firstIndex(where: { $0.id == row.id }) {
+                updated[position] = row
+            }
+        }
+        devices = updated
+        persist()
+    }
+
+    // MARK: Trash
+
+    func loadTrash() async {
+        do {
+            trash = try await InventoryAPI.fetchTrash()
+        } catch {
+            report(error)
+        }
+    }
+
+    /// Brings a unit back exactly as it was.
+    func restore(_ device: Device) async {
+        do {
+            let restored = try await InventoryAPI.restore(device)
+            trash.removeAll { $0.id == device.id }
+            devices.removeAll { $0.id == restored.id }
+            devices.insert(restored, at: 0)
+            persist()
+        } catch {
+            report(error)
+        }
+    }
+
+    /// Irreversible. The unit's history stays on the server.
+    func purge(_ device: Device) async {
+        do {
+            try await InventoryAPI.purge(device)
+            trash.removeAll { $0.id == device.id }
+        } catch {
+            report(error)
+        }
+    }
+
+    func emptyTrash() async {
+        do {
+            try await InventoryAPI.emptyTrash()
+            trash = []
+        } catch {
+            report(error)
+        }
+    }
+
+    // MARK: Saved views
+
+    func loadSavedViews() async {
+        do {
+            savedViews = try await InventoryAPI.fetchViews()
+        } catch {
+            // Quietly: views are a convenience, and a failure here would
+            // otherwise put a banner over an inventory that loaded fine.
+        }
+    }
+
+    /// Saves the active query under a name. Returns false on a clash or failure.
+    @discardableResult
+    func saveCurrentView(named name: String) async -> Bool {
+        let position = (savedViews.map(\.position).max() ?? -1) + 1
+        do {
+            let created = try await InventoryAPI.createView(name: name, query: query, position: position)
+            savedViews.append(created)
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// Restores a saved query, including its search text, sort and grouping.
+    func apply(_ view: SavedView) {
+        query = view.query
+    }
+
+    /// Overwrites a saved view's query with what is on screen now.
+    func updateSavedView(_ view: SavedView) async {
+        do {
+            let saved = try await InventoryAPI.updateView(view, query: query)
+            replace(saved)
+        } catch {
+            report(error)
+        }
+    }
+
+    func rename(_ view: SavedView, to name: String) async {
+        guard !name.trimmed.isEmpty, name.trimmed != view.name else { return }
+        do {
+            replace(try await InventoryAPI.updateView(view, name: name))
+        } catch {
+            report(error)
+        }
+    }
+
+    func deleteSavedView(_ view: SavedView) async {
+        do {
+            try await InventoryAPI.deleteView(view)
+            savedViews.removeAll { $0.id == view.id }
+        } catch {
+            report(error)
+        }
+    }
+
+    private func replace(_ view: SavedView) {
+        if let position = savedViews.firstIndex(where: { $0.id == view.id }) {
+            savedViews[position] = view
+        }
+    }
+
+    private func persist() {
+        Persistence.saveDevices(devices)
+        Persistence.saveSyncCursor(syncCursor)
+    }
 
     private func report(_ error: Error) {
         lastError = (error as? APIError)?.errorDescription ?? error.localizedDescription
@@ -355,8 +586,27 @@ enum Persistence {
     }
 
     static func clearDevices() {
+        UserDefaults.standard.removeObject(forKey: cursorKey)
         guard let devicesURL else { return }
         try? FileManager.default.removeItem(at: devicesURL)
+    }
+
+    // Sync cursor — stored beside the cache it describes, and cleared with it.
+    // A cursor without its cache would make the next launch ask only for
+    // recent changes against an empty list.
+
+    private static let cursorKey = "inventory.syncCursor.v1"
+
+    static func loadSyncCursor() -> Date? {
+        UserDefaults.standard.object(forKey: cursorKey) as? Date
+    }
+
+    static func saveSyncCursor(_ cursor: Date?) {
+        if let cursor {
+            UserDefaults.standard.set(cursor, forKey: cursorKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: cursorKey)
+        }
     }
 
     // Query — small enough for UserDefaults, and restoring the user's sort and

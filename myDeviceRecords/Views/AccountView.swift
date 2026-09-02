@@ -16,6 +16,9 @@ struct AccountView: View {
     @State private var showingPasswordSheet = false
     @State private var showingAdmin = false
     @State private var confirmSignOut = false
+    @State private var route: Route?
+
+    private enum Route: Hashable { case activity, trash }
 
     var body: some View {
         NavigationStack {
@@ -44,6 +47,13 @@ struct AccountView: View {
             .sheet(isPresented: $showingAdmin) {
                 AdminUsersView()
             }
+            .navigationDestination(item: $route) { route in
+                switch route {
+                case .activity: ActivityView()
+                case .trash: TrashView()
+                }
+            }
+            .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
             .confirmationDialog("Sign out?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Sign Out", role: .destructive) {
                     Task { await auth.signOut() }
@@ -108,28 +118,36 @@ struct AccountView: View {
                 symbol: "key.fill",
                 tint: .purple
             )
-            Button {
-                showingAdmin = true
-            } label: {
-                HStack {
-                    Label("Users & Access Log", systemImage: "person.2.fill")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
+            linkRow("Users & Access Log", symbol: "person.2.fill") { showingAdmin = true }
+            Divider().padding(.vertical, 2)
+            linkRow("Recently Deleted", symbol: "trash.fill") { route = .trash }
         }
         .cardSurface(padding: 18)
+    }
+
+    private func linkRow(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: symbol)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Actions
 
     private var actionsCard: some View {
         VStack(spacing: 0) {
+            row("Activity Log", symbol: "clock.arrow.circlepath", tint: .indigo) {
+                route = .activity
+            }
+            Divider().padding(.vertical, 4)
             row("Change Password", symbol: "key.horizontal.fill", tint: Theme.accent) {
                 showingPasswordSheet = true
             }

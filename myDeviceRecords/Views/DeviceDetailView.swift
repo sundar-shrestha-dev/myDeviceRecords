@@ -17,6 +17,12 @@ struct DeviceDetailView: View {
     @State private var confirmingDelete = false
     @State private var byodCarrier: Carrier?
 
+    /// Loaded per unit and reloaded after every edit, so the row just added
+    /// by a tap on the status chips is already in the list.
+    @State private var history: [DeviceEvent] = []
+    @State private var historyFailed = false
+    @State private var showingAllHistory = false
+
     /// Always read through the store so edits reflect immediately.
     private var current: Device {
         store.devices.first { $0.id == device.id } ?? device
@@ -37,6 +43,7 @@ struct DeviceDetailView: View {
                 byodCard
                 hardwareCard
                 if !current.remark.isEmpty { notesCard }
+                historyCard
                 if auth.isAdmin { deleteButton }
             }
             .padding(.horizontal, 16)
@@ -56,6 +63,7 @@ struct DeviceDetailView: View {
         .sheet(isPresented: $showingEditor) {
             DeviceFormView(mode: .edit(current)).macSheetFrame()
         }
+        .task(id: current) { await loadHistory() }
         .sheet(item: $byodCarrier) { carrier in
             BYODCheckSheet(device: current, carrier: carrier) { updated in
                 await store.update(updated)
@@ -421,6 +429,53 @@ struct DeviceDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .cardSurface(padding: 18)
+    }
+
+    // MARK: - History
+
+    private var historyCard: some View {
+        let shown = showingAllHistory ? history : Array(history.prefix(5))
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(
+                title: "History",
+                subtitle: history.isEmpty ? nil : "Tap an entry to see what changed",
+                symbol: "clock.arrow.circlepath"
+            )
+
+            if historyFailed {
+                Text("Couldn't load this unit's history.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if history.isEmpty {
+                Text("No changes recorded yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(shown) { event in
+                    EventRow(event: event)
+                    if event.id != shown.last?.id { Divider().opacity(0.5) }
+                }
+                if history.count > 5 {
+                    Button(showingAllHistory ? "Show fewer" : "Show all \(history.count)") {
+                        withAnimation(.snappy) { showingAllHistory.toggle() }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    private func loadHistory() async {
+        do {
+            history = try await InventoryAPI.history(for: current.id)
+            historyFailed = false
+        } catch {
+            historyFailed = history.isEmpty
+        }
     }
 
     private var deleteButton: some View {

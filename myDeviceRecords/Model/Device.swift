@@ -94,6 +94,13 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     /// correction, and lose the ability to say "we checked and it disagreed".
     var byodChecks: [String: CarrierCheckRecord] = [:]
 
+    // MARK: Trash
+
+    /// Set only on a unit in the server's trash. A live record never carries
+    /// one; an incremental sync uses it to know which cached units to drop.
+    var deletedAt: Date?
+    var deletedBy: String = ""
+
     enum CodingKeys: String, CodingKey {
         case id, imei, make, model, activation, blacklist, storage, color, status
         case country, carrier, remark, iccid
@@ -114,6 +121,8 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
         case usedAt = "used_at"
         case billingCycleAt = "billing_cycle_at"
         case byodChecks = "byod_checks"
+        case deletedAt = "deleted_at"
+        case deletedBy = "deleted_by"
     }
 
     static func blank() -> Device {
@@ -161,6 +170,8 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
 
     var formattedPhoneNumber: String { Phone.formatDisplay(phoneNumber) }
     var formattedICCID: String { Phone.formatICCID(iccid) }
+
+    var isDeleted: Bool { deletedAt != nil }
 
     var hasLine: Bool { !phoneNumber.trimmed.isEmpty }
     var hasSIM: Bool { !iccid.trimmed.isEmpty }
@@ -315,6 +326,9 @@ nonisolated extension Device {
         byodChecks = try container.decodeIfPresent(
             [String: CarrierCheckRecord].self, forKey: .byodChecks
         ) ?? [:]
+
+        deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
+        deletedBy = try container.decodeIfPresent(String.self, forKey: .deletedBy) ?? ""
     }
 }
 

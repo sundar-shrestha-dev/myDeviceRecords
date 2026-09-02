@@ -39,6 +39,7 @@ struct InsightsView: View {
                     if !store.index.duplicateNumberGroups.isEmpty { duplicateLinesCard }
                     countryCard
                     lockCard
+                    activityLink
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
@@ -56,6 +57,35 @@ struct InsightsView: View {
             try? await Task.sleep(for: .milliseconds(120))
             withAnimation(.snappy(duration: 0.9)) { animateScore = true }
         }
+    }
+
+    // MARK: - Activity
+
+    private var activityLink: some View {
+        NavigationLink {
+            ActivityView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Theme.gradient(.indigo), in: .rect(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Activity Log").font(.subheadline.weight(.semibold))
+                    Text("Who changed what, across the inventory")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .cardSurface(padding: 16)
     }
 
     // MARK: - Score
