@@ -17,11 +17,18 @@ struct InventoryView: View {
     @State private var showingExport = false
     @State private var deleteCandidate: Device?
 
-    /// Multi-select for reward claims. A claim moves four units at once, so
-    /// picking them one call at a time is exactly what this avoids.
+    /// Multi-select. Started for reward claims — a claim moves four units at
+    /// once — and now the way into every batch action: status, edit, delete.
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var showingClaimSheet = false
+    @State private var showingBulkEdit = false
+    @State private var confirmingBulkDelete = false
+
+    /// Saved views: the naming prompt and the manager sheet.
+    @State private var namingView = false
+    @State private var newViewName = ""
+    @State private var showingViewManager = false
 
     /// Units queued for the mark-used sheet: one from a row, or the selection.
     @State private var markUsedTargets: [Device] = []
@@ -104,6 +111,38 @@ struct InventoryView: View {
                 }
                 .macSheetFrame(minWidth: 460, minHeight: 560)
             }
+            .sheet(isPresented: $showingBulkEdit) {
+                BulkEditSheet(devices: selectedDevices) { endSelection() }
+                    .macSheetFrame(minWidth: 460, minHeight: 600)
+            }
+            .sheet(isPresented: $showingViewManager) {
+                SavedViewsSheet().macSheetFrame(minWidth: 420, minHeight: 480)
+            }
+            .alert("Save View", isPresented: $namingView) {
+                TextField("Name", text: $newViewName)
+                Button("Save") {
+                    let name = newViewName
+                    Task { await store.saveCurrentView(named: name) }
+                }
+                .disabled(newViewName.trimmed.isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Saves the current search, filters, sort and grouping under a name you can return to.")
+            }
+            .confirmationDialog(
+                "Delete \(selectedIDs.count) units?",
+                isPresented: $confirmingBulkDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Move \(selectedIDs.count) to Trash", role: .destructive) {
+                    Task {
+                        if await store.delete(selectedDevices) { endSelection() }
+                    }
+                }
+            } message: {
+                Text("They can be restored from Recently Deleted.")
+            }
+            .task { await store.loadSavedViews() }
             .sheet(isPresented: .init(
                 get: { !markUsedTargets.isEmpty },
                 set: { if !$0 { markUsedTargets = [] } }
@@ -154,9 +193,6 @@ struct InventoryView: View {
     /// unit instead of navigating away mid-claim.
     private func selectableRow(_ device: Device) -> some View {
         let isPicked = selectedIDs.contains(device.id)
-        // Ineligible units can never be claimed against, and the server
-        // refuses the whole set if one is included, so they can't be picked.
-        let isSelectable = !device.availability.isIneligible
 
         return Button {
             withAnimation(.snappy(duration: 0.2)) {
@@ -177,8 +213,6 @@ struct InventoryView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(!isSelectable)
-        .opacity(isSelectable ? 1 : 0.45)
         .listRowBackground(Color.secondaryGroupedBackground)
         .sensoryFeedback(.selection, trigger: isPicked)
     }
@@ -246,13 +280,12 @@ struct InventoryView: View {
                 }
             }
             Divider()
-            Button("Select for a Claim", systemImage: "checkmark.circle") {
+            Button("Select", systemImage: "checkmark.circle") {
                 withAnimation(.snappy) {
                     isSelecting = true
                     selectedIDs = [device.id]
                 }
             }
-            .disabled(device.availability.isIneligible)
             Divider()
             if auth.isAdmin {
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -335,9 +368,23 @@ struct InventoryView: View {
 
     // MARK: - Selection
 
+    private func endSelection() {
+        withAnimation(.snappy) {
+            isSelecting = false
+            selectedIDs = []
+        }
+    }
+
+    /// Ineligible units in the selection. The server refuses a claim on the
+    /// whole set if one is present, so the Claim button says so up front.
+    private var ineligibleSelected: Int {
+        selectedDevices.filter { $0.availability.isIneligible }.count
+    }
+
     private var selectionBar: some View {
         let count = selectedIDs.count
         let isExpectedSize = count == claimGroupSize
+        let canClaim = count > 0 && ineligibleSelected == 0
 
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
@@ -349,7 +396,11 @@ struct InventoryView: View {
                 // A claim normally takes exactly four. This is a nudge, not a
                 // rule — the server accepts any size, and an unusual claim is
                 // reported rather than blocked.
-                if count > 0, !isExpectedSize {
+                if ineligibleSelected > 0 {
+                    Text("· \(ineligibleSelected) can't be claimed")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else if count > 0, !isExpectedSize {
                     Text(count < claimGroupSize
                          ? "· \(claimGroupSize - count) short of a claim"
                          : "· \(count - claimGroupSize) over a claim")
@@ -359,13 +410,16 @@ struct InventoryView: View {
 
                 Spacer(minLength: 0)
 
-                Button("Done") {
+                Button("All") {
                     withAnimation(.snappy) {
-                        isSelecting = false
-                        selectedIDs = []
+                        selectedIDs = Set(store.results.groups.flatMap(\.devices).map(\.id))
                     }
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline)
+                .disabled(store.results.isEmpty)
+
+                Button("Done") { endSelection() }
+                    .font(.subheadline.weight(.semibold))
             }
 
             HStack(spacing: 8) {
@@ -380,18 +434,12 @@ struct InventoryView: View {
                         .background(Theme.brandGradient, in: .capsule)
                 }
                 .buttonStyle(.plain)
-                .disabled(count == 0)
-                .opacity(count == 0 ? 0.4 : 1)
+                .disabled(!canClaim)
+                .opacity(canClaim ? 1 : 0.4)
 
                 Button {
                     Task {
-                        let released = selectedDevices
-                        if await store.setRewardState(.free, for: released) {
-                            withAnimation(.snappy) {
-                                isSelecting = false
-                                selectedIDs = []
-                            }
-                        }
+                        if await store.setRewardState(.free, for: selectedDevices) { endSelection() }
                     }
                 } label: {
                     Label("Release", systemImage: "arrow.uturn.backward")
@@ -405,22 +453,54 @@ struct InventoryView: View {
                 .opacity(count == 0 ? 0.4 : 1)
             }
 
-            // Its own row rather than a third capsule alongside the claim
-            // actions: going into service is a separate axis from claiming a
-            // reward — a unit is out in the field long before anyone claims
-            // against it — and three labelled capsules truncate on an iPhone.
-            Button {
-                markUsedTargets = selectedDevices
-            } label: {
-                Label("Mark Used", systemImage: "checkmark.circle")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.secondary.opacity(0.15), in: .capsule)
+            // Batch actions that aren't about claims. A menu rather than more
+            // capsules: three labelled capsules already truncate on an iPhone.
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(DeviceStatus.allCases) { status in
+                        Button {
+                            Task {
+                                if await store.setStatus(status, for: selectedDevices) { endSelection() }
+                            }
+                        } label: {
+                            Label(status.displayName, systemImage: status.symbol)
+                        }
+                    }
+                } label: {
+                    Label("Set Status", systemImage: "flag")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.secondary.opacity(0.15), in: .capsule)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.4 : 1)
+
+                Menu {
+                    Button("Edit Fields…", systemImage: "pencil") { showingBulkEdit = true }
+                    if auth.isAdmin {
+                        Button("Mark Used…", systemImage: "checkmark.circle") {
+                            markUsedTargets = selectedDevices
+                        }
+                        Divider()
+                        Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                            confirmingBulkDelete = true
+                        }
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.secondary.opacity(0.15), in: .capsule)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.4 : 1)
             }
-            .buttonStyle(.plain)
-            .disabled(count == 0)
-            .opacity(count == 0 ? 0.4 : 1)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -568,6 +648,7 @@ struct InventoryView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .barLeading) { sortMenu }
+        ToolbarItem(placement: .barLeading) { viewsMenu }
         ToolbarItem(placement: .barTrailing) { selectButton }
         ToolbarItem(placement: .barTrailing) { groupMenu }
         ToolbarItem(placement: .barTrailing) { filterButton }
@@ -590,7 +671,42 @@ struct InventoryView: View {
                   ? "checkmark.circle.fill"
                   : "checkmark.circle")
         }
-        .help(isSelecting ? "Cancel selection" : "Select units for a claim")
+        .help(isSelecting ? "Cancel selection" : "Select units")
+    }
+
+    /// Saved views: the current query under a name, kept on the server per
+    /// account so it follows the user between iPhone and Mac.
+    private var viewsMenu: some View {
+        Menu {
+            if store.savedViews.isEmpty {
+                Text("No saved views yet")
+            } else {
+                ForEach(store.savedViews) { view in
+                    Button {
+                        withAnimation { store.apply(view) }
+                    } label: {
+                        if view.query == store.query {
+                            Label(view.name, systemImage: "checkmark")
+                        } else {
+                            Text(view.name)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Save Current View…", systemImage: "bookmark") {
+                newViewName = ""
+                namingView = true
+            }
+            .disabled(store.query.isEmpty && store.query.groupBy == .none)
+            if !store.savedViews.isEmpty {
+                Button("Manage Views…", systemImage: "list.bullet") { showingViewManager = true }
+            }
+        } label: {
+            Image(systemName: store.savedViews.contains { $0.query == store.query }
+                  ? "bookmark.fill" : "bookmark")
+        }
+        .help("Saved views")
     }
 
     private var sortMenu: some View {

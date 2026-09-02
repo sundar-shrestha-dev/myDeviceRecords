@@ -248,6 +248,30 @@ struct InventoryIndex: Sendable {
         devices.filter { issues[$0.id]?.contains(issue) ?? false }
     }
 
+    /// Billing cycles falling due within `days`, plus ones missed in the last
+    /// `overdueDays`. Soonest first; overdue entries carry a negative count.
+    ///
+    /// A one-off scan rather than a stored tally: it depends on today's date,
+    /// which an index built yesterday and read this morning would get wrong.
+    func billingDue(
+        within days: Int = 14,
+        overdueDays: Int = 30,
+        now: Date = Date()
+    ) -> [BillingDue] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        return devices
+            .compactMap { device -> BillingDue? in
+                guard let due = device.billingCycleAt else { return nil }
+                let daysUntil = calendar.dateComponents(
+                    [.day], from: today, to: calendar.startOfDay(for: due)
+                ).day ?? 0
+                guard daysUntil >= -overdueDays, daysUntil <= days else { return nil }
+                return BillingDue(device: device, dueAt: due, daysUntil: daysUntil)
+            }
+            .sorted { $0.daysUntil == $1.daysUntil ? $0.device.imei < $1.device.imei : $0.daysUntil < $1.daysUntil }
+    }
+
     /// Flagged records, worst-first — the Health drill-down.
     var flaggedDevices: [Device] {
         devices
@@ -367,5 +391,28 @@ struct InventoryIndex: Sendable {
         if country.isEmpty || country == "unknown" { found.append(.missingCountry) }
 
         return found.sorted { $0.severity > $1.severity }
+    }
+}
+
+// MARK: - Billing
+
+/// One unit whose billing cycle is near.
+nonisolated struct BillingDue: Identifiable, Hashable, Sendable {
+    let device: Device
+    let dueAt: Date
+    /// Negative once the date has passed.
+    let daysUntil: Int
+
+    var id: UUID { device.id }
+    var isOverdue: Bool { daysUntil < 0 }
+
+    var relativeText: String {
+        switch daysUntil {
+        case ..<(-1): "\(-daysUntil) days overdue"
+        case -1: "Yesterday"
+        case 0: "Today"
+        case 1: "Tomorrow"
+        default: "In \(daysUntil) days"
+        }
     }
 }

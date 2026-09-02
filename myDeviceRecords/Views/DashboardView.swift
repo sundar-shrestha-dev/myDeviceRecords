@@ -46,6 +46,7 @@ struct DashboardView: View {
                     heroCard
                     statGrid
                     rewardCard
+                    if !billingDue.isEmpty { billingCard }
                     if index.nonAppleCount > 0 { fleetCard }
                     fulfillmentCard
                     modelMixCard
@@ -73,6 +74,9 @@ struct DashboardView: View {
                         }
                         Button("Refresh", systemImage: "arrow.clockwise") {
                             Task { await store.refresh() }
+                        }
+                        Button("Reload Everything", systemImage: "arrow.triangle.2.circlepath") {
+                            Task { await store.refresh(full: true) }
                         }
                         Button("Server Settings", systemImage: "gearshape") { showServerSettings() }
                     } label: {
@@ -236,6 +240,77 @@ struct DashboardView: View {
                 )
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.orange)
+            }
+        }
+        .cardSurface(padding: 18)
+    }
+
+    // MARK: - Billing cycles
+
+    private var billingDue: [BillingDue] { index.billingDue() }
+
+    /// Lines whose billing date is close or just passed. Only shown when there
+    /// is something to show: most of the Apple sheet records no cycle at all.
+    private var billingCard: some View {
+        let overdue = billingDue.filter(\.isOverdue)
+        let shown = Array(billingDue.prefix(5))
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: "Billing Cycles",
+                subtitle: overdue.isEmpty
+                    ? "\(billingDue.count) due in the next 14 days"
+                    : "\(overdue.count) overdue · \(billingDue.count - overdue.count) due soon",
+                symbol: "calendar.badge.clock",
+                tint: overdue.isEmpty ? .teal : .orange
+            )
+
+            ForEach(shown) { entry in
+                NavigationLink(value: entry.device) {
+                    HStack(spacing: 10) {
+                        DeviceGlyph(device: entry.device, size: 34)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.device.hasLine
+                                 ? entry.device.formattedPhoneNumber
+                                 : entry.device.formattedIMEI)
+                                .font(.subheadline.weight(.medium))
+                                .monospacedDigit()
+                            Text(entry.device.isAssigned
+                                 ? "\(entry.device.displayAssignee) · \(entry.device.model.shortName)"
+                                 : entry.device.model.shortName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(entry.relativeText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(entry.isOverdue ? .orange : .primary)
+                            Text(entry.dueAt.formatted(date: .abbreviated, time: .omitted))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                if entry.id != shown.last?.id { Divider().opacity(0.5) }
+            }
+
+            if billingDue.count > shown.count {
+                Button {
+                    jump { $0.sort = .billingCycle; $0.sortAscending = true; $0.line = .present }
+                } label: {
+                    HStack {
+                        Text("View all \(billingDue.count)")
+                        Image(systemName: "arrow.right")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Theme.accent.opacity(0.12), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
             }
         }
         .cardSurface(padding: 18)

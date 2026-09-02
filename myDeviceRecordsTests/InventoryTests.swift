@@ -1491,3 +1491,190 @@ struct OtherCarrierTests {
         }
     }
 }
+
+// MARK: - Incremental sync
+
+@Suite("Incremental sync")
+struct SyncMergeTests {
+
+    @Test("A delta replaces changed rows, adds new ones, and drops trashed ones")
+    func mergeAppliesEveryKindOfChange() {
+        let kept = makeDevice(imei: "351687741460108")
+        var edited = makeDevice(imei: "356938035643809", status: .notInstalled)
+        var doomed = makeDevice(imei: "490154203237518")
+        let current = [kept, edited, doomed]
+
+        edited.status = .installed
+        doomed.deletedAt = Date()
+        let added = makeDevice(imei: "352099001761481", daysAgo: -1)
+
+        let merged = InventoryStore.merge(current, applying: [edited, doomed, added])
+
+        #expect(merged.map(\.imei) == [added.imei, kept.imei, edited.imei])
+        #expect(merged.first { $0.id == edited.id }?.status == .installed)
+        #expect(!merged.contains { $0.id == doomed.id })
+    }
+
+    @Test("An empty delta leaves the cache untouched")
+    func emptyDeltaIsNoOp() {
+        let current = [makeDevice(imei: "351687741460108"), makeDevice(imei: "356938035643809")]
+        #expect(InventoryStore.merge(current, applying: []) == current)
+    }
+
+    @Test("A trashed row that was never cached is simply ignored")
+    func unknownDeletionIsIgnored() {
+        let current = [makeDevice(imei: "351687741460108")]
+        var ghost = makeDevice(imei: "356938035643809")
+        ghost.deletedAt = Date()
+        #expect(InventoryStore.merge(current, applying: [ghost]) == current)
+    }
+
+    @Test("deleted_at round-trips through the wire format")
+    func deletedAtDecodes() throws {
+        let json = """
+        {"id":"7B1F8C2E-5D3A-4F6B-9C8D-1E2F3A4B5C6D","imei":"351687741460108",
+         "model":"iphone_17_pro_max","activation":"active","blacklist":"clean",
+         "storage":"gb_256","color":"blue","country":"USA","is_used":false,
+         "lock_state":"unlocked","status":"not_installed","carrier":"","remark":"",
+         "date_added":"2026-08-01T12:00:00Z","deleted_at":"2026-09-01T09:30:00Z","deleted_by":"admin"}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let device = try decoder.decode(Device.self, from: Data(json.utf8))
+        #expect(device.isDeleted)
+        #expect(device.deletedBy == "admin")
+    }
+}
+
+// MARK: - Audit trail
+
+@Suite("Device events")
+struct DeviceEventTests {
+
+    private func decode(_ json: String) throws -> DeviceEvent {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(DeviceEvent.self, from: Data(json.utf8))
+    }
+
+    @Test("Decodes a diff with mixed value types and renders it readably")
+    func decodesDiff() throws {
+        let event = try decode("""
+        {"id":7,"device_id":null,"imei":"351687741460108","event":"updated",
+         "actor_id":null,"actor_username":"clerk",
+         "changes":{"remark":{"from":"new in box","to":"opened"},
+                    "is_used":{"from":false,"to":true},
+                    "claimed_at":{"from":null,"to":"2026-09-01T09:30:00+00:00"}},
+         "detail":"","created_at":"2026-09-01T09:31:00Z"}
+        """)
+        #expect(event.kind == .updated)
+        #expect(event.title == "Edited")
+        #expect(event.actorDisplay == "@clerk")
+
+        let lines = Dictionary(uniqueKeysWithValues: event.changeLines.map { ($0.field, $0) })
+        #expect(lines["Remark"]?.from == "new in box" && lines["Remark"]?.to == "opened")
+        #expect(lines["Used"]?.from == "No" && lines["Used"]?.to == "Yes")
+        #expect(lines["Claimed on"]?.from == "—")
+        #expect(lines["Claimed on"]?.to.contains("2026") == true)
+    }
+
+    @Test("A single-field edit names the field in its title")
+    func singleFieldTitle() throws {
+        let event = try decode("""
+        {"id":1,"device_id":null,"imei":"","event":"updated","actor_id":null,"actor_username":"",
+         "changes":{"lock_state":{"from":"locked","to":"unlocked"}},"detail":"","created_at":"2026-09-01T09:31:00Z"}
+        """)
+        #expect(event.title == "Edited SIM lock")
+        #expect(event.actorDisplay == "system")
+    }
+
+    @Test("An event kind this build has never seen still decodes")
+    func unknownKindFallsBack() throws {
+        let event = try decode("""
+        {"id":1,"device_id":null,"imei":"","event":"teleported","actor_id":null,"actor_username":"x",
+         "changes":{},"detail":"","created_at":"2026-09-01T09:31:00Z"}
+        """)
+        #expect(event.kind == .unknown)
+        #expect(event.title == "Changed")
+    }
+}
+
+// MARK: - Saved views
+
+@Suite("Saved views")
+struct SavedViewTests {
+
+    @Test("A query survives the trip to JSON and back")
+    func queryRoundTrips() throws {
+        var query = DeviceQuery()
+        query.searchText = "status:installed"
+        query.statuses = [.installed]
+        query.sort = .billingCycle
+        query.sortAscending = true
+        query.groupBy = .assignee
+
+        let object = query.jsonObject
+        #expect(!object.isEmpty)
+        let data = try JSONSerialization.data(withJSONObject: object)
+        #expect(try JSONDecoder().decode(DeviceQuery.self, from: data) == query)
+    }
+
+    @Test("A view with a query from the future keeps its name and falls back to an empty query")
+    func unknownQueryFallsBack() throws {
+        let json = """
+        {"id":"7B1F8C2E-5D3A-4F6B-9C8D-1E2F3A4B5C6D","name":"Installed","position":2,
+         "query":{"sort":"holographic"},
+         "created_at":"2026-09-01T09:00:00Z","updated_at":"2026-09-01T09:00:00Z"}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let view = try decoder.decode(SavedView.self, from: Data(json.utf8))
+        #expect(view.name == "Installed")
+        #expect(view.position == 2)
+        #expect(view.query == DeviceQuery())
+    }
+}
+
+// MARK: - Billing cycles
+
+@Suite("Billing cycles")
+struct BillingDueTests {
+
+    @Test("Due soon and recently missed cycles are reported, soonest first; the rest are not")
+    func windowAndOrder() {
+        let now = Date(timeIntervalSince1970: 1_756_700_000) // 2026-09-01
+        func device(_ imei: String, dueInDays: Int?) -> Device {
+            var device = makeDevice(imei: imei)
+            device.billingCycleAt = dueInDays.map { now.addingTimeInterval(Double($0) * 86_400) }
+            return device
+        }
+        let index = InventoryIndex(devices: [
+            device("351687741460108", dueInDays: 3),
+            device("356938035643809", dueInDays: -2),
+            device("490154203237518", dueInDays: 60),
+            device("352099001761481", dueInDays: nil),
+            device("357805023984942", dueInDays: 0),
+        ])
+
+        let due = index.billingDue(within: 14, overdueDays: 30, now: now)
+        #expect(due.map(\.daysUntil) == [-2, 0, 3])
+        #expect(due.first?.isOverdue == true)
+        #expect(due.map(\.relativeText) == ["2 days overdue", "Today", "In 3 days"])
+    }
+
+    @Test("Sorting by billing cycle puts units without a date last either way")
+    func sortPutsUndatedLast() {
+        var soon = makeDevice(imei: "351687741460108")
+        soon.billingCycleAt = Date(timeIntervalSince1970: 1_756_700_000)
+        var later = makeDevice(imei: "356938035643809")
+        later.billingCycleAt = Date(timeIntervalSince1970: 1_756_900_000)
+        let undated = makeDevice(imei: "490154203237518")
+
+        var query = DeviceQuery()
+        query.sort = .billingCycle
+        query.sortAscending = true
+        let index = InventoryIndex(devices: [undated, later, soon])
+        let ascending = QueryEngine.run(query, on: index).groups.flatMap(\.devices).map(\.imei)
+        #expect(ascending == [soon.imei, later.imei, undated.imei])
+    }
+}

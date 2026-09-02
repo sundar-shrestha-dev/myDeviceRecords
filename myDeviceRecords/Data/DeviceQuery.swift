@@ -11,9 +11,9 @@ import SwiftUI
 
 // MARK: - Sorting
 
-enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
     case dateAdded, make, model, status, capacity, imei, country, carrier, condition
-    case availability, assignee, line
+    case availability, assignee, line, billingCycle
 
     var id: String { rawValue }
 
@@ -31,6 +31,7 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
         case .availability: "Availability"
         case .assignee: "Assigned To"
         case .line: "Phone Number"
+        case .billingCycle: "Billing Cycle"
         }
     }
 
@@ -48,6 +49,7 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
         case .availability: "checkmark.circle.fill"
         case .assignee: "person.fill"
         case .line: "phone.fill"
+        case .billingCycle: "calendar.badge.clock"
         }
     }
 
@@ -60,6 +62,7 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
         case .status: ascending ? "Earliest stage" : "Latest stage"
         case .condition: ascending ? "New first" : "Used first"
         case .availability: ascending ? "Available first" : "Ineligible first"
+        case .billingCycle: ascending ? "Due soonest" : "Due latest"
         default: ascending ? "A → Z" : "Z → A"
         }
     }
@@ -67,7 +70,7 @@ enum SortField: String, CaseIterable, Identifiable, Codable, Sendable {
 
 // MARK: - Grouping
 
-enum GroupBy: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum GroupBy: String, CaseIterable, Identifiable, Codable, Sendable {
     case none, make, model, status, storage, color, country, activation, lock, condition, health
     case availability, assignee, claim
 
@@ -114,7 +117,7 @@ enum GroupBy: String, CaseIterable, Identifiable, Codable, Sendable {
 
 // MARK: - Condition
 
-enum ConditionFilter: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum ConditionFilter: String, CaseIterable, Identifiable, Codable, Sendable {
     case any, new, used
 
     var id: String { rawValue }
@@ -132,7 +135,7 @@ enum ConditionFilter: String, CaseIterable, Identifiable, Codable, Sendable {
 /// Whether a unit carries a phone number, and whether its SIM is on file.
 /// Blank throughout the Apple sheet, so "any" has to stay the default or the
 /// list would appear to lose half the inventory.
-enum PresenceFilter: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum PresenceFilter: String, CaseIterable, Identifiable, Codable, Sendable {
     case any, present, absent
 
     var id: String { rawValue }
@@ -157,7 +160,7 @@ enum PresenceFilter: String, CaseIterable, Identifiable, Codable, Sendable {
 
 /// Market eligibility. An explicit facet rather than a country search, because
 /// a blank country means unrecorded, not foreign.
-enum MarketFilter: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum MarketFilter: String, CaseIterable, Identifiable, Codable, Sendable {
     case any, us, nonUS
 
     var id: String { rawValue }
@@ -172,7 +175,7 @@ enum MarketFilter: String, CaseIterable, Identifiable, Codable, Sendable {
 
 // MARK: - Query
 
-struct DeviceQuery: Codable, Equatable, Sendable {
+nonisolated struct DeviceQuery: Codable, Equatable, Sendable {
     var searchText: String = ""
 
     var makes: Set<DeviceMake> = []
@@ -238,7 +241,7 @@ struct DeviceQuery: Codable, Equatable, Sendable {
     }
 
     /// Human-readable list of what's currently applied, for the results header.
-    var summaryChips: [String] {
+    @MainActor var summaryChips: [String] {
         var chips: [String] = []
         if !availabilities.isEmpty {
             chips.append(label("Availability", availabilities.map(\.shortName)))
@@ -489,6 +492,12 @@ enum QueryEngine {
             case .line:
                 let left = lhs.phoneNumber.isEmpty ? "\u{10FFFF}" : lhs.phoneNumber
                 let right = rhs.phoneNumber.isEmpty ? "\u{10FFFF}" : rhs.phoneNumber
+                ordered = left == right ? lhs.imei < rhs.imei : left < right
+            case .billingCycle:
+                // No date sorts last either way: "due soonest" should lead
+                // with real dates, not with the units that have none.
+                let left = lhs.billingCycleAt ?? .distantFuture
+                let right = rhs.billingCycleAt ?? .distantFuture
                 ordered = left == right ? lhs.imei < rhs.imei : left < right
             case .status:
                 ordered = lhs.status.stage == rhs.status.stage

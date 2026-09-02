@@ -17,10 +17,26 @@ fields.
 | **Group** | 9 groupings with section headers and counts. Sections order meaningfully: capacity by size, status by pipeline stage. |
 | **Export** | CSV or JSON, scoped to the current view / everything / flagged only, with a live preview. Share sheet on iOS, save panel on macOS. |
 | **Health** | Per-record flags and a 0–100 score, computed on read so a fix un-flags itself everywhere. |
+| **History** | Every change to a unit — who, when, and the field-level before/after — on the detail screen, plus an inventory-wide Activity log. |
+| **Bulk actions** | Select any set of units and set a status, edit shared fields, mark used, claim, or move to the trash in one atomic call. |
+| **Trash** | Deleting parks a unit server-side. Admins restore or permanently remove from *Recently Deleted*. |
+| **Saved views** | Name the current search + filters + sort + grouping. Stored per account, so they follow you between iPhone and Mac. |
+| **Billing cycles** | Dashboard card for lines due in the next two weeks or recently missed, with a matching sort. |
 | **Auth** | Username/password with rotating refresh tokens in the Keychain; admin and standard roles. |
 
 The query — search text, every facet, sort, and grouping — is one `Codable`
-value, so it survives relaunches and could be saved as a named view later.
+value, so it survives relaunches and is what a saved view stores.
+
+## Sync
+
+The first load pulls everything. After that a refresh sends the server's own
+clock from the previous response back as `updated_since` and receives only the
+rows that changed — trashed ones included, with `deleted_at` set, so the cache
+drops them. `InventoryStore.merge` applies the delta; *Reload Everything* in
+the Overview menu discards the cursor if the cache ever drifts.
+
+The cursor is the server's clock rather than the phone's on purpose: a device
+running a minute fast would otherwise ask for changes "since the future".
 
 ## Performance
 
@@ -44,7 +60,7 @@ xcodebuild build -scheme myDeviceRecords -destination 'platform=macOS'
 xcodebuild test  -scheme myDeviceRecords -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
-43 tests, no network or simulator UI required.
+118 tests, no network or simulator UI required.
 
 ## macOS notes
 
@@ -72,10 +88,11 @@ only says so at upload time.
 ```
 myDeviceRecords/
   App/          entry point, root, tab shell
-  Model/        Device, enums, IMEI, issues
-  Data/         InventoryIndex, DeviceQuery + engine, store, persistence, CSV
+  Model/        Device, enums, IMEI, issues, DeviceEvent (audit), SavedView
+  Data/         InventoryIndex, DeviceQuery + engine, store (sync, bulk, trash, views), persistence, CSV
   Networking/   API client, auth session, Keychain, endpoints
   Design/       theme, cross-platform shims
-  Views/        dashboard, inventory, detail, form, health, auth, admin
+  Views/        dashboard, inventory, detail, form, health, auth, admin,
+                activity log, trash, bulk edit, saved views
   Export/       CSV and JSON writers
 ```
