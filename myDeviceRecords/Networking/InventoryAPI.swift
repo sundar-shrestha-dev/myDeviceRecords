@@ -53,6 +53,20 @@ nonisolated struct RewardResult: Decodable {
     }
 }
 
+/// `POST /v1/devices/tracking` — the units that moved on or off the board.
+nonisolated struct TrackingResult: Decodable {
+    let updated: Int
+    let tracked: Bool
+    let items: [Device]
+}
+
+/// `POST /v1/devices/paid` — the units whose payment state changed.
+nonisolated struct PaidResult: Decodable {
+    let updated: Int
+    let paid: Bool
+    let items: [Device]
+}
+
 /// `/v1/devices/bulk/*` — every unit the batch touched, as the server now has it.
 nonisolated struct BulkResult: Decodable {
     let updated: Int
@@ -232,6 +246,58 @@ enum InventoryAPI {
             payload["claimed_at"] = ISO8601DateFormatter().string(from: claimedAt)
         }
         return try await client.post("/v1/devices/reward", json: payload)
+    }
+
+    // MARK: Tracking board
+
+    /// Move a set of units onto the tracking board, or take them off.
+    ///
+    /// A set rather than one unit at a time, for the reason the reward call is:
+    /// the board is normally filled from a selection, and one call per unit can
+    /// leave half a batch on it with nothing saying which half.
+    ///
+    /// The note is ignored server-side when un-tracking — coming off the board
+    /// clears it, since a note about why something was being watched is stale
+    /// the moment it stops being watched.
+    ///
+    /// The board itself (`GET /v1/devices/tracking`, grouped by holder) is
+    /// deliberately not wrapped: the app already holds every record, and
+    /// `TrackingGroup.build` applies the same grouping rule locally, so going
+    /// back to the network would only make the board stale relative to the row
+    /// the user just acted on.
+    static func setTracking(
+        _ devices: [Device],
+        tracked: Bool,
+        note: String = ""
+    ) async throws -> TrackingResult {
+        try await client.post(
+            "/v1/devices/tracking",
+            json: [
+                "device_ids": devices.map(\.id.uuidString),
+                "tracked": tracked,
+                "note": note.trimmed,
+            ]
+        )
+    }
+
+    // MARK: Billing
+
+    /// Mark a set of units paid for the cycle they are in, or clear it.
+    ///
+    /// A set because a bill covers a person's whole group rather than one
+    /// handset. `paidAt` records when the money actually moved rather than when
+    /// somebody got round to ticking it; omitted, the server clock is used.
+    static func setPaid(
+        _ devices: [Device],
+        paid: Bool,
+        paidAt: Date? = nil
+    ) async throws -> PaidResult {
+        var payload: [String: Any] = [
+            "device_ids": devices.map(\.id.uuidString),
+            "paid": paid,
+        ]
+        if let paidAt { payload["paid_at"] = ISO8601DateFormatter().string(from: paidAt) }
+        return try await client.post("/v1/devices/paid", json: payload)
     }
 
     // MARK: Activity

@@ -177,6 +177,15 @@ struct DashboardView: View {
                      tint: .purple, caption: "T-Mobile · AT&T · VZ") {
                 jump { $0.statuses = [.claimedTMobile, .claimedATT, .claimedVerizon] }
             }
+            // Straight to the board rather than a filtered inventory: the
+            // board is grouped by holder, which the list can't show.
+            StatTile(title: "Tracking", value: index.trackedCount, symbol: "pin.fill",
+                     tint: .indigo,
+                     caption: index.trackedCount == 0
+                        ? "nothing on the board"
+                        : "\(index.trackedUnpaidCount) still to pay") {
+                tab = .tracking
+            }
             StatTile(title: "Flagged", value: index.flaggedCount, symbol: "exclamationmark.triangle.fill",
                      tint: .orange, caption: "needs attention") {
                 jump { $0.onlyFlagged = true }

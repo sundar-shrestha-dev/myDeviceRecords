@@ -344,6 +344,52 @@ final class InventoryStore {
         await setStatus(next, for: device)
     }
 
+    // MARK: Tracking board
+
+    /// Move a set of units onto the tracking board, or take them off.
+    ///
+    /// Like the bulk operations, this is not applied optimistically: the server
+    /// moves the whole set or none of it, and rows flipping and snapping back
+    /// would misrepresent the one property that makes a batch worth having.
+    ///
+    /// Returns true when the move went through.
+    @discardableResult
+    func setTracked(
+        _ selection: [Device],
+        tracked: Bool,
+        note: String = ""
+    ) async -> Bool {
+        guard !selection.isEmpty else { return false }
+        do {
+            absorb(try await InventoryAPI.setTracking(selection, tracked: tracked, note: note).items)
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    // MARK: Billing
+
+    /// Mark a set of units paid for the cycle they are in, or clear it.
+    ///
+    /// Not optimistic, for the same reason: a half-applied bill is worse than
+    /// an unapplied one, because the obvious retry then double-marks the half
+    /// that did land.
+    ///
+    /// Returns true when it went through.
+    @discardableResult
+    func setPaid(_ selection: [Device], paid: Bool, paidAt: Date? = nil) async -> Bool {
+        guard !selection.isEmpty else { return false }
+        do {
+            absorb(try await InventoryAPI.setPaid(selection, paid: paid, paidAt: paidAt).items)
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
     // MARK: Bulk
 
     // Like reward claims, these are not applied optimistically: the server

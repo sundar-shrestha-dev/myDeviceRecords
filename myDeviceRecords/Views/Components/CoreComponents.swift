@@ -222,6 +222,15 @@ struct DeviceRow: View {
                     Text(device.model.displayName)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                    // A mark rather than a badge: tracking applies to a small
+                    // minority of the fleet, and the row already spends its
+                    // width on facts true of every unit.
+                    if device.isTracked {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.accent)
+                            .accessibilityLabel("On the tracking board")
+                    }
                     if let worst = issues.max(by: { $0.severity < $1.severity }) {
                         Image(systemName: worst.symbol)
                             .font(.caption2)
@@ -267,6 +276,12 @@ struct DeviceRow: View {
                         Badge(text: "Locked", symbol: "lock.fill", tint: .orange)
                     }
                     if device.isUsed { Badge(text: "Used", tint: .brown) }
+                    // Only when true: an "Unpaid" badge on every row would put
+                    // a warning colour across the whole list and say nothing,
+                    // since most lines are unpaid most of the month.
+                    if device.isPaid {
+                        Badge(text: "Paid", symbol: "checkmark.seal.fill", tint: .green)
+                    }
                 }
             }
 

@@ -101,7 +101,8 @@ enum Exporter {
         "Activation", "Blacklist", "SIM Lock", "Condition", "Country", "Carrier",
         "Phone Number", "ICCID", "Assigned To", "Primary",
         "Availability", "Reward State", "Claimed By", "Claim Reference", "Claimed At",
-        "Non-US", "Notes", "Issues", "IMEI Valid", "Date Added",
+        "Non-US", "Notes", "Issues", "IMEI Valid",
+        "Tracked", "Tracking Note", "Tracked By", "Paid", "Paid By", "Date Added",
     ]
 
     static func csv(_ devices: [Device], index: InventoryIndex) -> String {
@@ -145,6 +146,11 @@ enum Exporter {
                 device.remark,
                 issues,
                 IMEI.isValid(device.imei) ? "Yes" : "No",
+                device.trackedAt.map(formatter.string(from:)) ?? "",
+                device.trackingNote,
+                device.trackedBy,
+                device.paidAt.map(formatter.string(from:)) ?? "",
+                device.paidBy,
                 formatter.string(from: device.dateAdded),
             ]
             out += fields.map(escape).joined(separator: ",") + "\r\n"
@@ -202,6 +208,13 @@ enum Exporter {
         let isNonUS: Bool
         let notes: String
         let issues: [String]
+        let isTracked: Bool
+        let trackedAt: Date?
+        let trackedBy: String
+        let trackingNote: String
+        let isPaid: Bool
+        let paidAt: Date?
+        let paidBy: String
         let dateAdded: Date
     }
 
@@ -254,6 +267,13 @@ enum Exporter {
                     isNonUS: device.isNonUS,
                     notes: device.remark,
                     issues: index.issues(for: device).map(\.rawValue),
+                    isTracked: device.isTracked,
+                    trackedAt: device.trackedAt,
+                    trackedBy: device.trackedBy,
+                    trackingNote: device.trackingNote,
+                    isPaid: device.isPaid,
+                    paidAt: device.paidAt,
+                    paidBy: device.paidBy,
                     dateAdded: device.dateAdded
                 )
             }

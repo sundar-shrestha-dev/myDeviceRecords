@@ -94,6 +94,32 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     /// correction, and lose the ability to say "we checked and it disagreed".
     var byodChecks: [String: CarrierCheckRecord] = [:]
 
+    // MARK: Tracking board
+
+    /// Set while this unit is on the tracking board — somebody is watching its
+    /// IMEI and its line.
+    ///
+    /// Deliberately not a `status` value and not a reward state: those say what
+    /// the unit *is*, and this says who is watching it. A claimed unit and a
+    /// blacklisted one are both worth tracking, and neither should have to
+    /// change what it is to say so.
+    ///
+    /// `trackedAt` is the flag as well as the timestamp — nil means "not on the
+    /// board", which is what taking a unit off restores.
+    var trackedAt: Date?
+    var trackedBy: String = ""
+    var trackingNote: String = ""
+
+    // MARK: Billing
+
+    /// Set while this unit's line is settled for the cycle it is in.
+    ///
+    /// Asked on the board, because a line is usually watched precisely because
+    /// somebody has to pay it — but stored on the unit, so taking it off the
+    /// board doesn't erase the fact that its bill was paid.
+    var paidAt: Date?
+    var paidBy: String = ""
+
     // MARK: Trash
 
     /// Set only on a unit in the server's trash. A live record never carries
@@ -121,6 +147,11 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
         case usedAt = "used_at"
         case billingCycleAt = "billing_cycle_at"
         case byodChecks = "byod_checks"
+        case trackedAt = "tracked_at"
+        case trackedBy = "tracked_by"
+        case trackingNote = "tracking_note"
+        case paidAt = "paid_at"
+        case paidBy = "paid_by"
         case deletedAt = "deleted_at"
         case deletedBy = "deleted_by"
     }
@@ -172,6 +203,13 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     var formattedICCID: String { Phone.formatICCID(iccid) }
 
     var isDeleted: Bool { deletedAt != nil }
+
+    /// On the tracking board. The timestamp doubles as the flag, so this spells
+    /// it out rather than making every call site know that.
+    var isTracked: Bool { trackedAt != nil }
+
+    /// Line settled for the cycle it is in.
+    var isPaid: Bool { paidAt != nil }
 
     var hasLine: Bool { !phoneNumber.trimmed.isEmpty }
     var hasSIM: Bool { !iccid.trimmed.isEmpty }
@@ -252,6 +290,11 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
             "byod_checks": byodChecks.mapValues(\.payload),
         ]
 
+        // Tracking and payment are deliberately absent. The server owns both
+        // through /devices/tracking and /devices/paid, which record who moved
+        // a unit and write their own audit events; letting an ordinary edit
+        // carry them would let a stale form silently clear the board.
+        //
         // Optional timestamps are omitted rather than sent as null: the PATCH
         // body drops nulls server-side, so sending one would be a no-op that
         // reads like an intentional clear.
@@ -326,6 +369,13 @@ nonisolated extension Device {
         byodChecks = try container.decodeIfPresent(
             [String: CarrierCheckRecord].self, forKey: .byodChecks
         ) ?? [:]
+
+        trackedAt = try container.decodeIfPresent(Date.self, forKey: .trackedAt)
+        trackedBy = try container.decodeIfPresent(String.self, forKey: .trackedBy) ?? ""
+        trackingNote = try container.decodeIfPresent(String.self, forKey: .trackingNote) ?? ""
+
+        paidAt = try container.decodeIfPresent(Date.self, forKey: .paidAt)
+        paidBy = try container.decodeIfPresent(String.self, forKey: .paidBy) ?? ""
 
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         deletedBy = try container.decodeIfPresent(String.self, forKey: .deletedBy) ?? ""

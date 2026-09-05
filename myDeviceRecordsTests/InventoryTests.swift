@@ -1546,6 +1546,185 @@ struct SyncMergeTests {
     }
 }
 
+// MARK: - Tracking board
+
+@Suite("Tracking board")
+struct TrackingBoardTests {
+
+    private func tracked(
+        _ device: Device,
+        at date: Date,
+        note: String = "",
+        by: String = "clerk",
+        paid: Date? = nil
+    ) -> Device {
+        var copy = device
+        copy.trackedAt = date
+        copy.trackedBy = by
+        copy.trackingNote = note
+        copy.paidAt = paid
+        return copy
+    }
+
+    private let epoch = Date(timeIntervalSince1970: 1_700_000_000)
+
+    @Test("Only tracked units reach the board")
+    func excludesUntracked() {
+        let board = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", assignedTo: "KS"), at: epoch),
+            makeDevice(imei: "356938035643809", assignedTo: "KS"),
+        ])
+        #expect(board.count == 1)
+        #expect(board[0].count == 1)
+    }
+
+    @Test("Two spellings of one holder are one group, labelled as the record spells it")
+    func foldsHolderCase() {
+        let board = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", assignedTo: "KS"), at: epoch),
+            tracked(makeDevice(imei: "356938035643809", assignedTo: "ks"), at: epoch),
+        ])
+        #expect(board.count == 1)
+        #expect(board[0].holder == "KS")
+        #expect(board[0].count == 2)
+    }
+
+    @Test("Units nobody is carrying land in one group that always sorts last")
+    func unassignedSortsLast() {
+        let board = TrackingGroup.build(from: [
+            // Newest, so it would head the board on recency alone.
+            tracked(makeDevice(imei: "351687741460108"), at: epoch.addingTimeInterval(500)),
+            tracked(makeDevice(imei: "356938035643809", assignedTo: "Dana"), at: epoch),
+        ])
+        #expect(board.map(\.holder) == ["Dana", unassignedHolder])
+        #expect(board.last?.isUnassigned == true)
+    }
+
+    @Test("Two handsets sharing a number count as one line")
+    func countsDistinctLines() {
+        let group = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", phone: "9725204786", assignedTo: "KS"), at: epoch),
+            tracked(makeDevice(imei: "356938035643809", phone: "9725204786", assignedTo: "KS"), at: epoch),
+            tracked(makeDevice(imei: "490154203237518", assignedTo: "KS"), at: epoch),
+        ])[0]
+        #expect(group.count == 3)
+        #expect(group.withLine.count == 2)
+        #expect(group.distinctLines == 1)
+    }
+
+    @Test("A group is settled only once everything with a line is paid")
+    func reportsSettlement() {
+        let unsettled = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", phone: "9725204786", assignedTo: "KS"),
+                    at: epoch, paid: epoch),
+            tracked(makeDevice(imei: "356938035643809", phone: "9725204787", assignedTo: "KS"),
+                    at: epoch),
+        ])[0]
+        #expect(unsettled.paid.count == 1)
+        #expect(unsettled.unpaid.count == 1)
+        #expect(!unsettled.isSettled)
+
+        let settled = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", phone: "9725204786", assignedTo: "KS"),
+                    at: epoch, paid: epoch),
+        ])[0]
+        #expect(settled.isSettled)
+    }
+
+    @Test("A group of units with no line is never reported as settled")
+    func lineLessGroupIsNotSettled() {
+        let group = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", assignedTo: "KS"), at: epoch),
+        ])[0]
+        #expect(group.withLine.isEmpty)
+        #expect(!group.isSettled)
+    }
+
+    @Test("Holders order by recency, name, or size on request")
+    func ordersGroups() {
+        let devices = [
+            tracked(makeDevice(imei: "351687741460108", assignedTo: "Zoe"),
+                    at: epoch.addingTimeInterval(900)),
+            tracked(makeDevice(imei: "356938035643809", assignedTo: "Ann"), at: epoch),
+            tracked(makeDevice(imei: "490154203237518", assignedTo: "Ann"), at: epoch),
+        ]
+        #expect(TrackingGroup.build(from: devices, order: .recent).map(\.holder) == ["Zoe", "Ann"])
+        #expect(TrackingGroup.build(from: devices, order: .name).map(\.holder) == ["Ann", "Zoe"])
+        #expect(TrackingGroup.build(from: devices, order: .size).map(\.holder) == ["Ann", "Zoe"])
+    }
+
+    @Test("Within a group, the newest onto the board leads")
+    func ordersDevices() {
+        let group = TrackingGroup.build(from: [
+            tracked(makeDevice(imei: "351687741460108", assignedTo: "KS"), at: epoch),
+            tracked(makeDevice(imei: "356938035643809", assignedTo: "KS"),
+                    at: epoch.addingTimeInterval(600)),
+        ])[0]
+        #expect(group.devices.first?.imei == "356938035643809")
+        #expect(group.latestTrackedAt == epoch.addingTimeInterval(600))
+    }
+
+    @Test("The index tallies the board, its lines, and what is still to pay")
+    func indexTallies() {
+        let index = InventoryIndex(devices: [
+            tracked(makeDevice(imei: "351687741460108", phone: "9725204786", assignedTo: "KS"),
+                    at: epoch, paid: epoch),
+            tracked(makeDevice(imei: "356938035643809", phone: "9725204787", assignedTo: "KS"),
+                    at: epoch),
+            makeDevice(imei: "490154203237518", phone: "9725204788"),
+        ])
+        #expect(index.trackedCount == 2)
+        #expect(index.trackedPaidCount == 1)
+        #expect(index.trackedUnpaidCount == 1)
+        // The untracked unit's line is not one the board is watching.
+        #expect(index.trackedLineCount == 2)
+    }
+
+    @Test("Tracking and payment survive the wire, and their absence means not set")
+    func decodesFromWire() throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let base = """
+        "id":"7B1F8C2E-5D3A-4F6B-9C8D-1E2F3A4B5C6D","imei":"351687741460108",
+        "model":"iphone_17_pro_max","activation":"active","blacklist":"clean",
+        "storage":"gb_256","color":"blue","country":"USA","is_used":false,
+        "lock_state":"unlocked","status":"not_installed","carrier":"","remark":"",
+        "date_added":"2026-08-01T12:00:00Z"
+        """
+
+        let onBoard = try decoder.decode(Device.self, from: Data("""
+        {\(base),"tracked_at":"2026-09-02T08:00:00Z","tracked_by":"clerk",
+         "tracking_note":"bills on the 14th","paid_at":"2026-09-03T10:00:00Z","paid_by":"rae"}
+        """.utf8))
+        #expect(onBoard.isTracked)
+        #expect(onBoard.trackedBy == "clerk")
+        #expect(onBoard.trackingNote == "bills on the 14th")
+        #expect(onBoard.isPaid)
+        #expect(onBoard.paidBy == "rae")
+
+        // A server or cache predating the board omits the keys entirely, which
+        // has to read as "not tracked" rather than failing the whole payload.
+        let older = try decoder.decode(Device.self, from: Data("{\(base)}".utf8))
+        #expect(!older.isTracked)
+        #expect(!older.isPaid)
+        #expect(older.trackingNote.isEmpty)
+    }
+
+    @Test("An ordinary edit never carries tracking or payment")
+    func writePayloadOmitsBoardFields() {
+        let device = tracked(
+            makeDevice(imei: "351687741460108"), at: epoch, note: "watch", paid: epoch
+        )
+        let payload = device.writePayload
+        #expect(payload["tracked_at"] == nil)
+        #expect(payload["tracked_by"] == nil)
+        #expect(payload["tracking_note"] == nil)
+        #expect(payload["paid_at"] == nil)
+        #expect(payload["paid_by"] == nil)
+    }
+}
+
 // MARK: - Audit trail
 
 @Suite("Device events")

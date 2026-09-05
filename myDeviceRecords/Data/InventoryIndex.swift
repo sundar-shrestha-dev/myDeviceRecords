@@ -75,6 +75,11 @@ struct InventoryIndex: Sendable {
     let byAssignee: [String: Int]
     let issueCounts: [DeviceIssue: Int]
 
+    /// Units on the tracking board, newest onto it first, and how many of
+    /// those are settled for the cycle they are in.
+    let trackedDevices: [Device]
+    let trackedPaidCount: Int
+
     /// Reward claims grouped by the person they belong to, attention first.
     let claimGroups: [ClaimGroup]
 
@@ -113,6 +118,7 @@ struct InventoryIndex: Sendable {
         var active = 0, available = 0, claimed = 0, installed = 0
         var blacklisted = 0, locked = 0, used = 0, notInstalled = 0
         var apple = 0, assigned = 0, withLine = 0, withSIM = 0
+        var tracked: [Device] = [], trackedPaid = 0
 
         var statusTally: [DeviceStatus: Int] = [:]
         var makeTally: [DeviceMake: Int] = [:]
@@ -164,6 +170,10 @@ struct InventoryIndex: Sendable {
             }
             if device.hasLine { withLine += 1 }
             if device.hasSIM { withSIM += 1 }
+            if device.isTracked {
+                tracked.append(device)
+                if device.isPaid { trackedPaid += 1 }
+            }
 
             statusTally[device.status, default: 0] += 1
             makeTally[device.make, default: 0] += 1
@@ -209,6 +219,13 @@ struct InventoryIndex: Sendable {
         self.countries = countryTally.keys.sorted()
         self.assignees = assigneeTally.keys.sorted { $0.lowercased() < $1.lowercased() }
 
+        // Sorted here rather than at every call site: the board, the tab
+        // badge and the dashboard tile all want the same order.
+        self.trackedDevices = tracked.sorted {
+            ($0.trackedAt ?? .distantPast) > ($1.trackedAt ?? .distantPast)
+        }
+        self.trackedPaidCount = trackedPaid
+
         self.claimGroups = ClaimGroup.build(from: devices)
 
         // Penalty is divided by the record count so the score measures the
@@ -230,6 +247,24 @@ struct InventoryIndex: Sendable {
     func count(of bucket: Availability) -> Int { byAvailability[bucket] ?? 0 }
 
     var flaggedCount: Int { flaggedIDs.count }
+
+    /// Units on the tracking board.
+    var trackedCount: Int { trackedDevices.count }
+
+    /// Tracked units still to settle — the number the board is usually opened
+    /// to answer.
+    var trackedUnpaidCount: Int { trackedCount - trackedPaidCount }
+
+    /// Distinct lines being watched. Numbers rather than handsets: two units
+    /// sharing a line is one line.
+    var trackedLineCount: Int {
+        Set(trackedDevices.filter(\.hasLine).map(\.phoneNumber.trimmed)).count
+    }
+
+    /// The board, grouped by holder.
+    func trackingGroups(order: TrackingGroup.Order = .recent) -> [TrackingGroup] {
+        TrackingGroup.build(from: trackedDevices, order: order)
+    }
 
     /// Units still free to be claimed against — the headline reward number.
     var freeCount: Int { count(of: .free) }

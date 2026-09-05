@@ -33,6 +33,9 @@ struct InventoryView: View {
     /// Units queued for the mark-used sheet: one from a row, or the selection.
     @State private var markUsedTargets: [Device] = []
 
+    /// Units queued for the tracking-note sheet, the same way.
+    @State private var trackingTargets: [Device] = []
+
     private var selectedDevices: [Device] {
         store.devices.filter { selectedIDs.contains($0.id) }
     }
@@ -160,6 +163,21 @@ struct InventoryView: View {
                 }
                 .macSheetFrame(minWidth: 460, minHeight: 520)
             }
+            .sheet(isPresented: .init(
+                get: { !trackingTargets.isEmpty },
+                set: { if !$0 { trackingTargets = [] } }
+            )) {
+                TrackingNoteSheet(devices: trackingTargets) {
+                    withAnimation(.snappy) {
+                        if trackingTargets.count > 1 {
+                            isSelecting = false
+                            selectedIDs = []
+                        }
+                        trackingTargets = []
+                    }
+                }
+                .macSheetFrame(minWidth: 460, minHeight: 480)
+            }
             .confirmationDialog(
                 "Delete this unit?",
                 isPresented: .init(
@@ -279,6 +297,10 @@ struct InventoryView: View {
                     markUsedTargets = [device]
                 }
             }
+            Divider()
+            // Tracking and billing are shared with the board's own menu, so a
+            // row behaves the same wherever it is shown.
+            DeviceTrackingActions(device: device) { trackingTargets = [device] }
             Divider()
             Button("Select", systemImage: "checkmark.circle") {
                 withAnimation(.snappy) {
@@ -480,7 +502,37 @@ struct InventoryView: View {
 
                 Menu {
                     Button("Edit Fields…", systemImage: "pencil") { showingBulkEdit = true }
+                    // A selection is how the board gets filled and how a bill
+                    // gets settled, so both are here rather than only on a row.
+                    Button("Track…", systemImage: "pin") {
+                        trackingTargets = selectedDevices
+                    }
+                    if selectedDevices.contains(where: \.isTracked) {
+                        Button("Untrack", systemImage: "pin.slash") {
+                            Task {
+                                if await store.setTracked(selectedDevices, tracked: false) {
+                                    endSelection()
+                                }
+                            }
+                        }
+                    }
+                    Button("Mark Paid", systemImage: "checkmark.seal") {
+                        Task {
+                            if await store.setPaid(selectedDevices, paid: true) { endSelection() }
+                        }
+                    }
+                    .disabled(!selectedDevices.contains(where: \.hasLine))
+                    if selectedDevices.contains(where: \.isPaid) {
+                        Button("Clear Paid", systemImage: "seal") {
+                            Task {
+                                if await store.setPaid(selectedDevices, paid: false) {
+                                    endSelection()
+                                }
+                            }
+                        }
+                    }
                     if auth.isAdmin {
+                        Divider()
                         Button("Mark Used…", systemImage: "checkmark.circle") {
                             markUsedTargets = selectedDevices
                         }

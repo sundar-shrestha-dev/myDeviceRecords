@@ -16,6 +16,7 @@ struct DeviceDetailView: View {
     @State private var copied = false
     @State private var confirmingDelete = false
     @State private var byodCarrier: Carrier?
+    @State private var editingTrackingNote = false
 
     /// Loaded per unit and reloaded after every edit, so the row just added
     /// by a tap on the status chips is already in the list.
@@ -38,6 +39,7 @@ struct DeviceDetailView: View {
                 if !issues.isEmpty { issueCard }
                 pipelineCard
                 rewardCard
+                trackingCard
                 if current.hasLine || current.isAssigned || current.hasSIM { lineCard }
                 identityCard
                 byodCard
@@ -62,6 +64,9 @@ struct DeviceDetailView: View {
         }
         .sheet(isPresented: $showingEditor) {
             DeviceFormView(mode: .edit(current)).macSheetFrame()
+        }
+        .sheet(isPresented: $editingTrackingNote) {
+            TrackingNoteSheet(devices: [current]).macSheetFrame(minWidth: 460, minHeight: 480)
         }
         .task(id: current) { await loadHistory() }
         .sheet(item: $byodCarrier) { carrier in
@@ -311,6 +316,117 @@ struct DeviceDetailView: View {
     }
 
     // MARK: - Line
+
+    // MARK: - Tracking & billing
+
+    /// Its own card rather than a line in the reward one: a unit is tracked or
+    /// not, and paid or not, independently of everything else about it — which
+    /// is the whole point of the board.
+    private var trackingCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(
+                title: "Tracking & billing",
+                subtitle: current.isTracked
+                    ? "On the board — its IMEI and line are being watched"
+                    : "Not on the board",
+                symbol: current.isTracked ? "pin.fill" : "pin.slash"
+            )
+
+            if current.isTracked {
+                if !current.trackingNote.isEmpty {
+                    DetailRow(
+                        label: "Note", value: current.trackingNote, symbol: "note.text"
+                    )
+                }
+                if !current.trackedBy.isEmpty {
+                    DetailRow(
+                        label: "Added By", value: current.trackedBy, symbol: "person.fill"
+                    )
+                }
+                if let trackedAt = current.trackedAt {
+                    DetailRow(
+                        label: "Added",
+                        value: trackedAt.formatted(date: .abbreviated, time: .shortened),
+                        symbol: "clock"
+                    )
+                }
+                DetailRow(
+                    label: "Grouped Under",
+                    value: current.displayAssignee,
+                    symbol: current.isAssigned ? "person.fill" : "person.slash.fill",
+                    tint: current.isAssigned ? Theme.accent : .secondary
+                )
+            } else {
+                Text("""
+                    Tracking a unit puts it on the board under whoever it is assigned to.                     It changes nothing else about the record — not its status, not its                     holder, not its claim.
+                    """)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // Billing sits in this card rather than beside the line details: it
+            // is a fact about the current cycle, not about the SIM, and it is
+            // the other half of what the board is watched for.
+            Divider()
+
+            HStack(spacing: 8) {
+                Text("Line for this cycle").font(.subheadline).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if let paidAt = current.paidAt {
+                    Badge(
+                        text: "Paid \(paidAt.formatted(date: .abbreviated, time: .omitted))",
+                        symbol: "checkmark.seal.fill",
+                        tint: .green
+                    )
+                } else {
+                    Badge(text: "Not marked paid", tint: .secondary)
+                }
+            }
+            if current.isPaid, !current.paidBy.isEmpty {
+                DetailRow(label: "Marked By", value: current.paidBy, symbol: "person.fill")
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { await store.setTracked([current], tracked: !current.isTracked) }
+                } label: {
+                    Label(
+                        current.isTracked ? "Stop Tracking" : "Track",
+                        systemImage: current.isTracked ? "pin.slash" : "pin"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                if current.isTracked {
+                    Button {
+                        editingTrackingNote = true
+                    } label: {
+                        Label("Note", systemImage: "square.and.pencil")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Button {
+                    Task { await store.setPaid([current], paid: !current.isPaid) }
+                } label: {
+                    Label(
+                        current.isPaid ? "Clear Paid" : "Mark Paid",
+                        systemImage: current.isPaid ? "seal" : "checkmark.seal"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(current.isPaid ? .secondary : .green)
+                // A unit with no line has no bill to settle.
+                .disabled(!current.isPaid && !current.hasLine)
+            }
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+        }
+        .cardSurface(padding: 18)
+    }
 
     private var lineCard: some View {
         VStack(spacing: 12) {

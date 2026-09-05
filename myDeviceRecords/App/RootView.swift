@@ -6,7 +6,7 @@
 import SwiftUI
 
 enum AppTab: Hashable {
-    case dashboard, inventory, health
+    case dashboard, inventory, tracking, health
 }
 
 struct RootView: View {
@@ -79,6 +79,9 @@ private struct MainTabs: View {
             }
             Tab("Inventory", systemImage: "tray.full.fill", value: AppTab.inventory) {
                 InventoryView(showingAddSheet: $showingAddSheet)
+            }
+            Tab("Tracking", systemImage: "pin.fill", value: AppTab.tracking) {
+                TrackingView()
             }
             Tab("Health", systemImage: "heart.text.square.fill", value: AppTab.health) {
                 InsightsView(tab: $tab)
