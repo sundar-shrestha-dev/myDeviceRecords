@@ -78,16 +78,27 @@ actor APIClient {
     static let shared = APIClient()
 
     private let session: URLSession
+    /// For the few calls that wait on a third party server-side (IMEI record
+    /// checks). With the normal 40-second ceiling the app would give up while
+    /// the server was still working — and the provider still charging.
+    private let slowSession: URLSession
 
     init(session: URLSession? = nil) {
         if let session {
             self.session = session
+            self.slowSession = session
         } else {
             let configuration = URLSessionConfiguration.default
             configuration.timeoutIntervalForRequest = 20
             configuration.timeoutIntervalForResource = 40
             configuration.waitsForConnectivity = false
             self.session = URLSession(configuration: configuration)
+
+            let slow = URLSessionConfiguration.default
+            slow.timeoutIntervalForRequest = 90
+            slow.timeoutIntervalForResource = 120
+            slow.waitsForConnectivity = false
+            self.slowSession = URLSession(configuration: slow)
         }
     }
 
@@ -124,12 +135,13 @@ actor APIClient {
     }
 
     func post<T: Decodable>(
-        _ path: String, json: [String: Any], authenticated: Bool = true
+        _ path: String, json: [String: Any], authenticated: Bool = true, slow: Bool = false
     ) async throws -> T {
         try await send(
             path: path, method: "POST",
             body: try JSONSerialization.data(withJSONObject: json),
-            authenticated: authenticated
+            authenticated: authenticated,
+            slow: slow
         )
     }
 
@@ -155,10 +167,12 @@ actor APIClient {
         method: String,
         query: [URLQueryItem] = [],
         body: Data?,
-        authenticated: Bool = true
+        authenticated: Bool = true,
+        slow: Bool = false
     ) async throws -> T {
         let data = try await rawSend(
-            path: path, method: method, query: query, body: body, authenticated: authenticated
+            path: path, method: method, query: query, body: body,
+            authenticated: authenticated, slow: slow
         )
         do {
             return try Self.decoder.decode(T.self, from: data)
@@ -173,7 +187,8 @@ actor APIClient {
         query: [URLQueryItem],
         body: Data?,
         authenticated: Bool,
-        isRetry: Bool = false
+        isRetry: Bool = false,
+        slow: Bool = false
     ) async throws -> Data {
         guard var components = URLComponents(string: APIConfig.baseURL.trimmingCharacters(in: .whitespaces)) else {
             throw APIError.badURL
@@ -199,7 +214,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await (slow ? slowSession : session).data(for: request)
         } catch let error as URLError {
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
@@ -242,7 +257,7 @@ actor APIClient {
             }
             return try await rawSend(
                 path: path, method: method, query: query, body: body,
-                authenticated: authenticated, isRetry: true
+                authenticated: authenticated, isRetry: true, slow: slow
             )
 
         case 403:

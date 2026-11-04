@@ -1857,3 +1857,123 @@ struct BillingDueTests {
         #expect(ascending == [soon.imei, later.imei, undated.imei])
     }
 }
+
+// MARK: - iPhone 18 / Duo
+
+@Suite("iPhone 18 Pro, Pro Max and Duo")
+struct IPhone18Tests {
+
+    @Test("Parses the 2026 models without colliding with Samsung")
+    func models() {
+        #expect(DeviceModel.parse("iPhone 18 Pro Max") == .iPhone18ProMax)
+        #expect(DeviceModel.parse("18 PM") == .iPhone18ProMax)
+        #expect(DeviceModel.parse("iPhone 18 Pro") == .iPhone18Pro)
+        #expect(DeviceModel.parse("iPhone Duo") == .iPhoneDuo)
+        #expect(DeviceModel.parse("iphone_duo") == .iPhoneDuo)
+        // Samsung's dual-SIM "DUOS" must stay a Galaxy.
+        #expect(DeviceModel.parse("Galaxy S25 Ultra Duos") == .galaxyS25Ultra)
+        #expect(DeviceModel.parse("Z Fold 7") == .galaxyZFold)
+        #expect(DeviceModel.iPhoneDuo.make == .apple)
+        #expect(DeviceModel.iPhoneDuo.isFoldable)
+    }
+
+    @Test("Wire values match the API")
+    func wire() {
+        #expect(DeviceModel.iPhone18ProMax.rawValue == "iphone_18_pro_max")
+        #expect(DeviceModel.iPhoneDuo.rawValue == "iphone_duo")
+        #expect(DeviceColor.starWhite.rawValue == "star_white")
+        #expect(DeviceColor.nightSky.rawValue == "night_sky")
+    }
+
+    @Test("Catalogue offers only real combinations")
+    func catalogue() {
+        #expect(Set(DeviceModel.iPhone18Pro.finishes) == [.black, .silver, .glacier, .burgundy])
+        #expect(DeviceModel.iPhone18ProMax.finishes == DeviceModel.iPhone18Pro.finishes)
+        #expect(Set(DeviceModel.iPhoneDuo.finishes) == [.starWhite, .nightSky])
+        #expect(DeviceModel.iPhoneDuo.storageTiers == [.gb256, .gb512, .tb1, .tb2])
+        #expect(!DeviceModel.iPhone18Pro.storageTiers.contains(.gb128))
+    }
+
+    @Test("Moving a record to a new model keeps finish and capacity coherent")
+    func fitting() {
+        // Black and Space Black swap across generations.
+        #expect(DeviceModel.iPhone18Pro.fitting(DeviceColor.spaceBlack) == .black)
+        #expect(DeviceModel.iPhone17Pro.fitting(DeviceColor.black) == .spaceBlack)
+        // A finish the model doesn't ship in moves to its first one.
+        #expect(DeviceModel.iPhoneDuo.fitting(DeviceColor.orange) == .starWhite)
+        // Never invents a finish or a capacity where none was recorded.
+        #expect(DeviceModel.iPhone18Pro.fitting(DeviceColor.unknown) == .unknown)
+        #expect(DeviceModel.iPhone18Pro.fitting(StorageTier.unknown) == .unknown)
+        #expect(DeviceModel.iPhone18Pro.fitting(StorageTier.gb128) == .gb256)
+    }
+
+    @Test("A bare 'black' is settled by the model")
+    func black() {
+        #expect(DeviceColor.parse("Black", model: .iPhone18Pro) == .black)
+        #expect(DeviceColor.parse("Black", model: .iPhone17Pro) == .spaceBlack)
+        #expect(DeviceColor.parse("Glacier") == .glacier)
+        #expect(DeviceColor.parse("Sky White") == .starWhite)
+    }
+}
+
+// MARK: - IMEI record checks
+
+@Suite("IMEI record checks")
+struct IMEIRecordCheckTests {
+
+    private let payload = """
+    {"id":"6f1c3c2e-1b7a-4a0e-9d55-3f0c2b9a8e11","device_id":null,"query":"356735111052198",
+     "service_id":1,"service_title":"Apple Basic Info","provider_check_id":"x","provider_order_id":"",
+     "status":"successful","amount":"0.06","model_description":"IPHONE 18 PRO GLACIER 512GB-USA",
+     "blacklist_status":"Clean","sim_lock":"Locked","find_my":"Off","icloud_status":"","us_block_status":"",
+     "carrier":"AT&T USA","purchase_country":"","warranty_status":"",
+     "properties":{"fmiOn":false,"apple/region":"AT&T USA","simLock":true},
+     "requested_by":"admin","processed_at":null,"created_at":"2026-11-04T12:00:00.123456Z",
+     "updated_at":"2026-11-04T12:00:00.123456Z","is_final":true,"reused":false,
+     "suggested":{"blacklist":"clean","lock_state":"locked"}}
+    """
+
+    private func decode(_ json: String) throws -> IMEIRecordCheck {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            return try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(raw)
+        }
+        return try decoder.decode(IMEIRecordCheck.self, from: Data(json.utf8))
+    }
+
+    @Test("Decodes the server's shape")
+    func decodes() throws {
+        let check = try decode(payload)
+        #expect(check.status == .successful)
+        #expect(check.amount == "0.06")
+        #expect(check.properties["apple/region"] == .string("AT&T USA"))
+        // Only reported facts become rows.
+        #expect(check.facts.map(\.label) == ["Model", "Blacklist", "SIM lock", "Find My", "Carrier"])
+    }
+
+    @Test("An unknown provider status reads as still running")
+    func unknownStatus() throws {
+        let check = try decode(payload.replacingOccurrences(of: "\"successful\"", with: "\"brand_new\""))
+        #expect(check.status == .processing)
+    }
+
+    @Test("Applying suggestions changes only blacklist and lock")
+    func applying() throws {
+        let check = try decode(payload)
+        var device = makeDevice(model: .iPhone18Pro)
+        device.blacklist = .unknown
+        device.lock = .unlocked
+        let updated = check.applying(to: device)
+        #expect(updated.blacklist == .clean)
+        #expect(updated.lock == .locked)
+        #expect(updated.model == device.model)
+        #expect(updated.imei == device.imei)
+    }
+
+    @Test("Raw keys read as words")
+    func humanize() {
+        #expect(IMEIRecordCheck.humanize("usaBlockStatus") == "Usa block status")
+        #expect(IMEIRecordCheck.humanize("apple/region") == "Apple region")
+    }
+}

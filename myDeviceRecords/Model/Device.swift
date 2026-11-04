@@ -160,11 +160,12 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
         Device(
             imei: "",
             make: .apple,
-            model: .iPhone17ProMax,
+            // New intake is the 18 line now.
+            model: .iPhone18ProMax,
             activation: .active,
             blacklist: .clean,
             storage: .gb256,
-            color: .blue,
+            color: .black,
             country: Catalog.defaultCountry,
             isUsed: false,
             lock: .unlocked,
@@ -476,6 +477,12 @@ nonisolated enum DeviceMake: String, Codable, CaseIterable, Hashable, DeviceFace
 
 nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFacet, Sendable,
                               FallbackDecodable {
+    // Newest Apple first — `allCases` is the order every picker draws in.
+    case iPhone18ProMax = "iphone_18_pro_max"
+    case iPhone18Pro    = "iphone_18_pro"
+    /// Apple's foldable. Not "fold" in the slug: that word routes a sheet row
+    /// to the Galaxy Z Fold in `parse`, and the two must never collide.
+    case iPhoneDuo      = "iphone_duo"
     case iPhone17ProMax = "iphone_17_pro_max"
     case iPhone17Pro    = "iphone_17_pro"
     case iPhone17Air    = "iphone_17_air"
@@ -499,6 +506,9 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
 
     var displayName: String {
         switch self {
+        case .iPhone18ProMax: "iPhone 18 Pro Max"
+        case .iPhone18Pro:    "iPhone 18 Pro"
+        case .iPhoneDuo:      "iPhone Duo"
         case .iPhone17ProMax: "iPhone 17 Pro Max"
         case .iPhone17Pro:    "iPhone 17 Pro"
         case .iPhone17Air:    "iPhone Air"
@@ -520,6 +530,9 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
 
     var shortName: String {
         switch self {
+        case .iPhone18ProMax: "18 PM"
+        case .iPhone18Pro:    "18 Pro"
+        case .iPhoneDuo:      "Duo"
         case .iPhone17ProMax: "17 PM"
         case .iPhone17Pro:    "17 Pro"
         case .iPhone17Air:    "Air"
@@ -546,7 +559,7 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     }
 
     var isTablet: Bool { self == .iPadProM5 || self == .iPadPro11M5 }
-    var isFoldable: Bool { self == .galaxyZFold || self == .galaxyZFlip }
+    var isFoldable: Bool { self == .iPhoneDuo || self == .galaxyZFold || self == .galaxyZFlip }
 
     var tint: Color { isTablet ? .teal : make.tint }
 
@@ -554,6 +567,7 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     /// `Device.make` is what counts, because `other` covers every maker.
     var make: DeviceMake {
         switch self {
+        case .iPhone18ProMax, .iPhone18Pro, .iPhoneDuo: .apple
         case .iPhone17ProMax, .iPhone17Pro, .iPhone17Air, .iPadProM5, .iPadPro11M5: .apple
         case .galaxyS26Ultra, .galaxyS26Plus, .galaxyS26: .samsung
         case .galaxyS25Ultra, .galaxyS25Plus, .galaxyS25, .galaxyZFold, .galaxyZFlip: .samsung
@@ -564,6 +578,49 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
 
     /// Whether the Apple-specific finish vocabulary applies.
     var usesAppleFinishes: Bool { make.isApple }
+
+    // MARK: Catalogue
+    //
+    // Which finishes and capacities each model actually ships in. Mirrors
+    // `MODEL_FINISHES` / `MODEL_STORAGE` in the API and `enums.ts` on the web.
+    // Advisory: a record already holding something else keeps it.
+
+    private static let legacyAppleFinishes: [DeviceColor] = [.blue, .orange, .silver, .spaceBlack]
+    private static let topLineStorage: [StorageTier] = [.gb256, .gb512, .tb1, .tb2]
+
+    /// Finishes this model ships in; every recorded finish when uncatalogued.
+    var finishes: [DeviceColor] {
+        switch self {
+        case .iPhone18ProMax, .iPhone18Pro: [.black, .silver, .glacier, .burgundy]
+        case .iPhoneDuo: [.starWhite, .nightSky]
+        case .iPhone17ProMax, .iPhone17Pro, .iPhone17Air, .iPadProM5, .iPadPro11M5:
+            Self.legacyAppleFinishes
+        default: DeviceColor.allCases.filter { $0 != .unknown && $0 != .titanium }
+        }
+    }
+
+    /// Capacities this model ships in — 256 GB is the floor on the 2026 line.
+    var storageTiers: [StorageTier] {
+        switch self {
+        case .iPhone18ProMax, .iPhone18Pro, .iPhoneDuo: Self.topLineStorage
+        default: StorageTier.allCases.filter { $0 != .unknown }
+        }
+    }
+
+    /// The finish to keep when a record moves to this model. A finish it
+    /// doesn't ship in moves to its first one — except Black and Space Black,
+    /// the same colour under two generations' names, which swap.
+    func fitting(_ color: DeviceColor) -> DeviceColor {
+        guard color != .unknown, !finishes.contains(color) else { return color }
+        if color == .spaceBlack, finishes.contains(.black) { return .black }
+        if color == .black, finishes.contains(.spaceBlack) { return .spaceBlack }
+        return finishes.first ?? .unknown
+    }
+
+    func fitting(_ storage: StorageTier) -> StorageTier {
+        guard storage != .unknown, !storageTiers.contains(storage) else { return storage }
+        return storageTiers.first ?? storage
+    }
 
     /// Normalizes the shorthand used in the source spreadsheets.
     ///
@@ -579,6 +636,11 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
             return exact
         }
 
+        // The Duo is claimed before "fold" sends anything foldable to Samsung.
+        // Not a bare "duo" substring: Samsung sells dual-SIM units as "DUOS".
+        if squashed.contains("iphoneduo") || squashed.contains("iphonefold") || squashed == "duo" {
+            return .iPhoneDuo
+        }
         if squashed.contains("fold") { return .galaxyZFold }
         if squashed.contains("flip") { return .galaxyZFlip }
         if squashed.contains("pixel10pro") { return .pixel10Pro }
@@ -598,6 +660,8 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         if squashed.contains("ipadpro11") { return .iPadPro11M5 }
         if squashed.contains("ipadpro") { return .iPadProM5 }
         if squashed.contains("air") { return .iPhone17Air }
+        if ["18pm", "18promax", "iphone18promax"].contains(squashed) { return .iPhone18ProMax }
+        if ["18p", "18pro", "iphone18pro"].contains(squashed) { return .iPhone18Pro }
         if ["17pm", "17promax", "iphone17promax"].contains(squashed) { return .iPhone17ProMax }
         if ["17p", "17pro", "iphone17pro"].contains(squashed) { return .iPhone17Pro }
         return .other
@@ -736,6 +800,14 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
     case silver = "silver"
     case spaceBlack = "space_black"
     case titanium = "titanium"
+    // iPhone 18 Pro / Pro Max. Black is its own finish, not Space Black under
+    // another name: a count by finish should say which generation it is.
+    case black = "black"
+    case glacier = "glacier"
+    case burgundy = "burgundy"
+    // iPhone Duo.
+    case starWhite = "star_white"
+    case nightSky = "night_sky"
     /// Non-Apple sheets don't record a finish at all, so "not stated" has to be
     /// representable. Guessing here would show up as a real count.
     case unknown = "unknown"
@@ -749,6 +821,11 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         case .silver: "Silver"
         case .spaceBlack: "Space Black"
         case .titanium: "Titanium"
+        case .black: "Black"
+        case .glacier: "Glacier"
+        case .burgundy: "Burgundy"
+        case .starWhite: "Star White"
+        case .nightSky: "Night Sky"
         case .unknown: "Unknown"
         }
     }
@@ -764,17 +841,46 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         case .silver: Color(red: 0.58, green: 0.62, blue: 0.68)
         case .spaceBlack: Color(red: 0.17, green: 0.17, blue: 0.19)
         case .titanium: Color(red: 0.72, green: 0.70, blue: 0.66)
+        case .black: Color(red: 0.11, green: 0.11, blue: 0.12)
+        case .glacier: Color(red: 0.73, green: 0.81, blue: 0.87)
+        case .burgundy: Color(red: 0.37, green: 0.12, blue: 0.17)
+        // Warm off-white rather than pure white, for the same reason silver
+        // is steel: a white swatch vanishes on a light card.
+        case .starWhite: Color(red: 0.88, green: 0.87, blue: 0.83)
+        case .nightSky: Color(red: 0.14, green: 0.17, blue: 0.25)
         case .unknown: Color.secondary
         }
     }
 
     /// The source sheet writes Space Black as both "SBLK" and "Space Black".
-    static func parse(_ raw: String) -> DeviceColor {
+    /// A bare "black" is ambiguous until the model is known — pass `model` and
+    /// it resolves to the 18-series Black or the 17's Space Black.
+    static func parse(_ raw: String, model: DeviceModel? = nil) -> DeviceColor {
+        let parsed = parseIgnoringModel(raw)
+        // Only ever relabels black ↔ Space Black; never invents a finish.
+        guard let model, parsed == .spaceBlack || parsed == .black else { return parsed }
+        let offered = model.finishes
+        if parsed == .spaceBlack, offered.contains(.black), !offered.contains(.spaceBlack) {
+            return .black
+        }
+        if parsed == .black, offered.contains(.spaceBlack), !offered.contains(.black) {
+            return .spaceBlack
+        }
+        return parsed
+    }
+
+    private static func parseIgnoringModel(_ raw: String) -> DeviceColor {
         let cleaned = raw.trimmed.lowercased()
+        let squashed = cleaned.replacingOccurrences(of: " ", with: "")
         switch cleaned {
         case "sblk", "space black", "spaceblack", "black": return .spaceBlack
         default: break
         }
+        if cleaned.contains("glacier") { return .glacier }
+        if cleaned.contains("burgundy") { return .burgundy }
+        // Some early coverage printed the Duo's white as "Sky White".
+        if squashed == "starwhite" || squashed == "skywhite" { return .starWhite }
+        if squashed == "nightsky" { return .nightSky }
         if cleaned.contains("titanium") { return .titanium }
         if cleaned.contains("orange") { return .orange }
         if cleaned.contains("silver") || cleaned.contains("gray") || cleaned.contains("grey") {

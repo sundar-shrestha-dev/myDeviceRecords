@@ -29,6 +29,35 @@ fields.
 The query — search text, every facet, sort, and grouping — is one `Codable`
 value, so it survives relaunches and is what a saved view stores.
 
+## iPhone 18 Pro, Pro Max and Duo
+
+| Model | Finishes | Capacities |
+|---|---|---|
+| iPhone 18 Pro Max · 18 Pro | Black · Silver · Glacier · Burgundy | 256 GB – 2 TB |
+| iPhone Duo | Star White · Night Sky | 256 GB – 2 TB |
+
+The editor offers only the finishes and capacities a model actually ships in
+(the per-model catalogue mirrors the API's `MODEL_FINISHES` / `MODEL_STORAGE`).
+Changing the model keeps the pair coherent — an off-catalogue value moves to the
+model's first option, and Black ⇄ Space Black swap across generations. A record
+already holding an off-catalogue value keeps it and still shows it.
+
+## IMEI record checks
+
+Paid reports from imeicheck.net — blacklist, SIM lock, Find My, iCloud, carrier,
+warranty — run from a unit's detail view. The request goes to our API, which
+holds the provider key, stores every report in Postgres (`imei_checks`), and
+hands back a report from the last 30 days instead of paying for it again
+(**Reused**). Pick a service (the unit's make preselects one), run it, and read
+the headline facts; *Show all fields* lists the raw payload.
+
+Nothing on the record changes on its own. When a report disagrees with the
+record's blacklist or SIM lock, admins get an **Apply** button that makes the
+change through the ordinary edit, so it lands in the unit's history. The
+server computes those suggestions, so the web and Apple apps always propose the
+same thing. If the server has no provider key, the panel says so instead of
+failing on every attempt.
+
 ## Tracking board
 
 A unit gets on the board by being tracked from any row in the app — press and

@@ -16,6 +16,10 @@ struct DeviceDetailView: View {
     @State private var copied = false
     @State private var confirmingDelete = false
     @State private var byodCarrier: Carrier?
+    @State private var showingIMEICheck = false
+    /// The newest stored IMEI record check, for the summary row. Reloaded
+    /// when the sheet closes; the sheet itself holds the full list.
+    @State private var latestIMEICheck: IMEIRecordCheck?
     @State private var editingTrackingNote = false
 
     /// Loaded per unit and reloaded after every edit, so the row just added
@@ -43,6 +47,7 @@ struct DeviceDetailView: View {
                 if current.hasLine || current.isAssigned || current.hasSIM { lineCard }
                 identityCard
                 byodCard
+                imeiCheckCard
                 hardwareCard
                 if !current.remark.isEmpty { notesCard }
                 historyCard
@@ -69,6 +74,17 @@ struct DeviceDetailView: View {
             TrackingNoteSheet(devices: [current]).macSheetFrame(minWidth: 460, minHeight: 480)
         }
         .task(id: current) { await loadHistory() }
+        .task(id: current.id) {
+            latestIMEICheck = try? await IMEICheckAPI.history(for: current.id, limit: 1).first
+        }
+        .sheet(isPresented: $showingIMEICheck, onDismiss: {
+            Task { latestIMEICheck = try? await IMEICheckAPI.history(for: current.id, limit: 1).first }
+        }) {
+            IMEICheckSheet(device: current) { updated in
+                await store.update(updated)
+            }
+            .macSheetFrame(minWidth: 560, minHeight: 640)
+        }
         .sheet(item: $byodCarrier) { carrier in
             BYODCheckSheet(device: current, carrier: carrier) { updated in
                 await store.update(updated)
@@ -150,6 +166,41 @@ struct DeviceDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    // MARK: - IMEI record check
+
+    /// Paid reports from imeicheck.net (blacklist, SIM lock, Find My, iCloud).
+    /// The card shows the newest one's verdict and date; the sheet runs and
+    /// reads them in full.
+    private var imeiCheckCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionHeader(
+                    title: "IMEI record check",
+                    subtitle: "Blacklist, SIM lock, Find My and iCloud · charged per check",
+                    symbol: "doc.text.magnifyingglass"
+                )
+                Button(latestIMEICheck == nil ? "Check" : "Open") { showingIMEICheck = true }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+            }
+
+            if let check = latestIMEICheck {
+                Text("\(check.status.displayName) · \(check.serviceTitle) · \(check.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption)
+                    .foregroundStyle(check.status.tint)
+                let headline = [check.blacklistStatus, check.simLock, check.findMy.isEmpty ? "" : "Find My \(check.findMy)"]
+                    .filter { !$0.isEmpty }
+                if !headline.isEmpty {
+                    Text(headline.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .cardSurface(padding: 18)
     }
 
     // MARK: - Header

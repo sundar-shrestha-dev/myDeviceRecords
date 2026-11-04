@@ -280,6 +280,30 @@ struct DeviceFormView: View {
 
     // MARK: - Hardware
 
+    /// Models for one make, plus the catalogue-wide `other` — and the record's
+    /// current model, so opening an odd record never silently changes it.
+    private func modelChoices(for make: DeviceMake) -> [DeviceModel] {
+        var models = DeviceModel.allCases.filter { $0.make == make && $0 != .other }
+        if draft.model != .other, !models.contains(draft.model), draft.model.make == make {
+            models.append(draft.model)
+        }
+        return models + [.other]
+    }
+
+    /// The model's capacities plus "unknown", and the current value if it is
+    /// off-catalogue — so an old record keeps what it says.
+    private var storageChoices: [StorageTier] {
+        var tiers = draft.model.storageTiers + [.unknown]
+        if !tiers.contains(draft.storage) { tiers.append(draft.storage) }
+        return tiers
+    }
+
+    private var finishChoices: [DeviceColor] {
+        var finishes = draft.model.finishes
+        if draft.color != .unknown, !finishes.contains(draft.color) { finishes.append(draft.color) }
+        return finishes
+    }
+
     private var hardwareCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader(title: "Hardware", symbol: "cpu.fill")
@@ -289,9 +313,20 @@ struct DeviceFormView: View {
                     Text(make.displayName).tag(make)
                 }
             }
+            .onChange(of: draft.make) { _, newMake in
+                // Keep the pair coherent: switching manufacturer drops a model
+                // that belongs to the old one rather than leaving an iPhone
+                // labelled Samsung. Same rule as the web form.
+                if draft.model != .other, draft.model.make != newMake {
+                    draft.model = modelChoices(for: newMake).first ?? .other
+                }
+                if !newMake.isApple { draft.color = .unknown }
+            }
 
+            // Narrowed to the chosen make, so the picker isn't a scroll past
+            // every model of every manufacturer.
             Picker("Model", selection: $draft.model) {
-                ForEach(DeviceModel.allCases, id: \.self) { model in
+                ForEach(modelChoices(for: draft.make), id: \.self) { model in
                     Text(model.displayName).tag(model)
                 }
             }
@@ -301,6 +336,11 @@ struct DeviceFormView: View {
                 // Apple is a silent mis-file waiting to happen. `other` is
                 // excluded because it belongs to every maker.
                 if newModel != .other { draft.make = newModel.make }
+                // Finish and capacity follow the model: an 18 Pro has no
+                // Cosmic Orange and no 128 GB, so a carried-over value would
+                // be a guess.
+                if draft.make.isApple { draft.color = newModel.fitting(draft.color) }
+                draft.storage = newModel.fitting(draft.storage)
             }
 
             Divider()
@@ -308,43 +348,47 @@ struct DeviceFormView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Capacity").font(.subheadline).foregroundStyle(.secondary)
                 Picker("Capacity", selection: $draft.storage) {
-                    ForEach(StorageTier.allCases, id: \.self) { tier in
+                    ForEach(storageChoices, id: \.self) { tier in
                         Text(tier.displayName).tag(tier)
                     }
                 }
                 .pickerStyle(.segmented)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Finish").font(.subheadline).foregroundStyle(.secondary)
-                HStack(spacing: 14) {
-                    ForEach(DeviceColor.allCases, id: \.self) { color in
-                        Button {
-                            withAnimation(.snappy) { draft.color = color }
-                        } label: {
-                            Circle()
-                                .fill(Theme.gradient(color.tint))
-                                .frame(width: 38, height: 38)
-                                .overlay {
-                                    // Space Black needs a stronger edge to stay
-                                    // visible against a dark card.
-                                    Circle().strokeBorder(.primary.opacity(0.3), lineWidth: 1)
-                                }
-                                .overlay {
-                                    if draft.color == color {
-                                        Circle()
-                                            .strokeBorder(Theme.accent, lineWidth: 2.5)
-                                            .padding(-4)
+            // Finishes are the Apple vocabulary. Offering them on a Galaxy
+            // would invite a guess, and a guessed finish counts as a real one.
+            if draft.make.isApple {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Finish").font(.subheadline).foregroundStyle(.secondary)
+                    HStack(spacing: 14) {
+                        ForEach(finishChoices, id: \.self) { color in
+                            Button {
+                                withAnimation(.snappy) { draft.color = color }
+                            } label: {
+                                Circle()
+                                    .fill(Theme.gradient(color.tint))
+                                    .frame(width: 38, height: 38)
+                                    .overlay {
+                                        // Space Black needs a stronger edge to stay
+                                        // visible against a dark card.
+                                        Circle().strokeBorder(.primary.opacity(0.3), lineWidth: 1)
                                     }
-                                }
+                                    .overlay {
+                                        if draft.color == color {
+                                            Circle()
+                                                .strokeBorder(Theme.accent, lineWidth: 2.5)
+                                                .padding(-4)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    Text(draft.color.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text(draft.color.displayName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Toggle(isOn: $draft.isUsed) {
