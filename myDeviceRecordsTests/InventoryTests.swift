@@ -1872,7 +1872,7 @@ struct IPhone18Tests {
         #expect(DeviceModel.parse("iphone_duo") == .iPhoneDuo)
         // Samsung's dual-SIM "DUOS" must stay a Galaxy.
         #expect(DeviceModel.parse("Galaxy S25 Ultra Duos") == .galaxyS25Ultra)
-        #expect(DeviceModel.parse("Z Fold 7") == .galaxyZFold)
+        #expect(DeviceModel.parse("Z Fold 7") == .galaxyZFold7)
         #expect(DeviceModel.iPhoneDuo.make == .apple)
         #expect(DeviceModel.iPhoneDuo.isFoldable)
     }
@@ -1975,5 +1975,55 @@ struct IMEIRecordCheckTests {
     func humanize() {
         #expect(IMEIRecordCheck.humanize("usaBlockStatus") == "Usa block status")
         #expect(IMEIRecordCheck.humanize("apple/region") == "Apple region")
+    }
+}
+
+
+// MARK: - Samsung lineup
+
+@Suite("Samsung lineup")
+struct SamsungLineupTests {
+
+    @Test("Parses every generation, most specific first")
+    func models() {
+        #expect(DeviceModel.parse("Galaxy S26 FE") == .galaxyS26FE)
+        #expect(DeviceModel.parse("Z Fold8 Ultra") == .galaxyZFold8Ultra)
+        #expect(DeviceModel.parse("Galaxy Z Fold 8") == .galaxyZFold8)
+        #expect(DeviceModel.parse("Z Flip 8") == .galaxyZFlip8)
+        #expect(DeviceModel.parse("Galaxy Z Flip7 FE") == .galaxyZFlip7FE)
+        #expect(DeviceModel.parse("Z Flip 7") == .galaxyZFlip7)
+        #expect(DeviceModel.parse("Galaxy S25 Edge") == .galaxyS25Edge)
+        #expect(DeviceModel.parse("Galaxy S25 FE") == .galaxyS25FE)
+        #expect(DeviceModel.parse("Z Fold") == .galaxyZFold)
+        #expect(DeviceModel.galaxyZFold8Ultra.make == .samsung)
+        #expect(DeviceModel.galaxyZFold8Ultra.rawValue == "galaxy_z_fold8_ultra")
+    }
+
+    @Test("Samsung finishes parse whole before the loose Apple rules")
+    func colors() {
+        #expect(DeviceColor.parse("Titanium Silverblue") == .titaniumSilverblue)
+        #expect(DeviceColor.parse("Silver Shadow") == .silverShadow)
+        #expect(DeviceColor.parse("Jet Black") == .jetblack)
+        #expect(DeviceColor.parse("Silver") == .silver)
+        #expect(DeviceColor.parse("Titanium") == .titanium)
+        #expect(DeviceColor.titaniumWhitesilver.rawValue == "titanium_whitesilver")
+    }
+
+    @Test("Catalogued Samsung models record a finish; others don't")
+    func catalogue() {
+        #expect(DeviceModel.galaxyS26Ultra.recordsFinish)
+        #expect(!DeviceModel.galaxyZFold.recordsFinish)
+        #expect(!DeviceModel.pixel10.recordsFinish)
+        #expect(DeviceModel.galaxyS26Ultra.storageTiers == [.gb256, .gb512, .tb1])
+        #expect(DeviceModel.galaxyZFlip7FE.finishes == [.black, .white])
+        // A model with no palette records no finish rather than a guess.
+        #expect(DeviceModel.pixel10.fitting(DeviceColor.silver) == .unknown)
+    }
+
+    @Test("'Black' resolves to the model's own black")
+    func black() {
+        #expect(DeviceColor.parse("Black", model: .galaxyZFold7) == .jetblack)
+        #expect(DeviceColor.parse("Black", model: .galaxyS26) == .black)
+        #expect(DeviceModel.galaxyZFold7.fitting(DeviceColor.spaceBlack) == .jetblack)
     }
 }

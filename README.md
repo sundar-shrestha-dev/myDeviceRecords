@@ -42,6 +42,14 @@ Changing the model keeps the pair coherent — an off-catalogue value moves to t
 model's first option, and Black ⇄ Space Black swap across generations. A record
 already holding an off-catalogue value keeps it and still shows it.
 
+## Samsung Galaxy lineup
+
+S25 Edge and FE, S26 FE, Z Fold7 / Flip7 / Flip7 FE and Z Fold8 / Fold8 Ultra /
+Flip8 join the S25/S26 lines, each with its real finishes and capacities, so the
+editor offers a finish for catalogued Samsung models too. Keeping this
+vocabulary in step with the API matters: a model this build doesn't know
+decodes as *Other*, and saving that record would write *other* back.
+
 ## IMEI record checks
 
 Paid reports from imeicheck.net — blacklist, SIM lock, Find My, iCloud, carrier,

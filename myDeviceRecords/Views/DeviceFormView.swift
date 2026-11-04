@@ -320,7 +320,7 @@ struct DeviceFormView: View {
                 if draft.model != .other, draft.model.make != newMake {
                     draft.model = modelChoices(for: newMake).first ?? .other
                 }
-                if !newMake.isApple { draft.color = .unknown }
+                draft.color = draft.model.fitting(draft.color)
             }
 
             // Narrowed to the chosen make, so the picker isn't a scroll past
@@ -339,7 +339,7 @@ struct DeviceFormView: View {
                 // Finish and capacity follow the model: an 18 Pro has no
                 // Cosmic Orange and no 128 GB, so a carried-over value would
                 // be a guess.
-                if draft.make.isApple { draft.color = newModel.fitting(draft.color) }
+                draft.color = newModel.fitting(draft.color)
                 draft.storage = newModel.fitting(draft.storage)
             }
 
@@ -355,9 +355,10 @@ struct DeviceFormView: View {
                 .pickerStyle(.segmented)
             }
 
-            // Finishes are the Apple vocabulary. Offering them on a Galaxy
-            // would invite a guess, and a guessed finish counts as a real one.
-            if draft.make.isApple {
+            // Finishes are offered where the model has a known palette (Apple,
+            // and the current Samsung lines). Elsewhere a picker would invite a
+            // guess, and a guessed finish counts as a real one.
+            if draft.make.isApple || draft.model.recordsFinish {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Finish").font(.subheadline).foregroundStyle(.secondary)
                     HStack(spacing: 14) {

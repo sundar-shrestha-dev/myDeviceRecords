@@ -490,14 +490,24 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     case iPadPro11M5    = "ipad_pro_11_m5"
     // Newest Galaxy first: the S26 line is what is being taken in now, and
     // `allCases` is the order every picker and chart section is drawn in.
-    case galaxyS26Ultra = "galaxy_s26_ultra"
-    case galaxyS26Plus  = "galaxy_s26_plus"
-    case galaxyS26      = "galaxy_s26"
-    case galaxyS25Ultra = "galaxy_s25_ultra"
-    case galaxyS25Plus  = "galaxy_s25_plus"
-    case galaxyS25      = "galaxy_s25"
-    case galaxyZFold    = "galaxy_z_fold"
-    case galaxyZFlip    = "galaxy_z_flip"
+    case galaxyS26Ultra    = "galaxy_s26_ultra"
+    case galaxyS26Plus     = "galaxy_s26_plus"
+    case galaxyS26         = "galaxy_s26"
+    case galaxyS26FE       = "galaxy_s26_fe"
+    case galaxyZFold8Ultra = "galaxy_z_fold8_ultra"
+    case galaxyZFold8      = "galaxy_z_fold8"
+    case galaxyZFlip8      = "galaxy_z_flip8"
+    case galaxyS25Ultra    = "galaxy_s25_ultra"
+    case galaxyS25Edge     = "galaxy_s25_edge"
+    case galaxyS25Plus     = "galaxy_s25_plus"
+    case galaxyS25         = "galaxy_s25"
+    case galaxyS25FE       = "galaxy_s25_fe"
+    case galaxyZFold7      = "galaxy_z_fold7"
+    case galaxyZFlip7      = "galaxy_z_flip7"
+    case galaxyZFlip7FE    = "galaxy_z_flip7_fe"
+    // Generation not recorded — kept for older rows and sheets that only say "Fold".
+    case galaxyZFold       = "galaxy_z_fold"
+    case galaxyZFlip       = "galaxy_z_flip"
     case pixel10Pro     = "pixel_10_pro"
     case pixel10        = "pixel_10"
     case other          = "other"
@@ -515,13 +525,22 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPadProM5:      "iPad Pro 13″ M5"
         case .iPadPro11M5:    "iPad Pro 11″ M5"
         case .galaxyS26Ultra: "Galaxy S26 Ultra"
-        case .galaxyS26Plus:  "Galaxy S26+"
-        case .galaxyS26:      "Galaxy S26"
+        case .galaxyS26Plus: "Galaxy S26+"
+        case .galaxyS26: "Galaxy S26"
+        case .galaxyS26FE: "Galaxy S26 FE"
+        case .galaxyZFold8Ultra: "Galaxy Z Fold8 Ultra"
+        case .galaxyZFold8: "Galaxy Z Fold8"
+        case .galaxyZFlip8: "Galaxy Z Flip8"
         case .galaxyS25Ultra: "Galaxy S25 Ultra"
-        case .galaxyS25Plus:  "Galaxy S25+"
-        case .galaxyS25:      "Galaxy S25"
-        case .galaxyZFold:    "Galaxy Z Fold"
-        case .galaxyZFlip:    "Galaxy Z Flip"
+        case .galaxyS25Edge: "Galaxy S25 Edge"
+        case .galaxyS25Plus: "Galaxy S25+"
+        case .galaxyS25: "Galaxy S25"
+        case .galaxyS25FE: "Galaxy S25 FE"
+        case .galaxyZFold7: "Galaxy Z Fold7"
+        case .galaxyZFlip7: "Galaxy Z Flip7"
+        case .galaxyZFlip7FE: "Galaxy Z Flip7 FE"
+        case .galaxyZFold: "Galaxy Z Fold"
+        case .galaxyZFlip: "Galaxy Z Flip"
         case .pixel10Pro:     "Pixel 10 Pro"
         case .pixel10:        "Pixel 10"
         case .other:          "Other"
@@ -539,13 +558,22 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPadProM5:      "iPad Pro"
         case .iPadPro11M5:    "iPad 11″"
         case .galaxyS26Ultra: "S26 Ultra"
-        case .galaxyS26Plus:  "S26+"
-        case .galaxyS26:      "S26"
+        case .galaxyS26Plus: "S26+"
+        case .galaxyS26: "S26"
+        case .galaxyS26FE: "S26 FE"
+        case .galaxyZFold8Ultra: "Fold8 Ultra"
+        case .galaxyZFold8: "Fold8"
+        case .galaxyZFlip8: "Flip8"
         case .galaxyS25Ultra: "S25 Ultra"
-        case .galaxyS25Plus:  "S25+"
-        case .galaxyS25:      "S25"
-        case .galaxyZFold:    "Z Fold"
-        case .galaxyZFlip:    "Z Flip"
+        case .galaxyS25Edge: "S25 Edge"
+        case .galaxyS25Plus: "S25+"
+        case .galaxyS25: "S25"
+        case .galaxyS25FE: "S25 FE"
+        case .galaxyZFold7: "Fold7"
+        case .galaxyZFlip7: "Flip7"
+        case .galaxyZFlip7FE: "Flip7 FE"
+        case .galaxyZFold: "Z Fold"
+        case .galaxyZFlip: "Z Flip"
         case .pixel10Pro:     "P10 Pro"
         case .pixel10:        "P10"
         case .other:          "Other"
@@ -559,7 +587,13 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     }
 
     var isTablet: Bool { self == .iPadProM5 || self == .iPadPro11M5 }
-    var isFoldable: Bool { self == .iPhoneDuo || self == .galaxyZFold || self == .galaxyZFlip }
+    var isFoldable: Bool {
+        switch self {
+        case .iPhoneDuo, .galaxyZFold, .galaxyZFlip, .galaxyZFold7, .galaxyZFlip7, .galaxyZFlip7FE,
+             .galaxyZFold8, .galaxyZFold8Ultra, .galaxyZFlip8: true
+        default: false
+        }
+    }
 
     var tint: Color { isTablet ? .teal : make.tint }
 
@@ -569,8 +603,10 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         switch self {
         case .iPhone18ProMax, .iPhone18Pro, .iPhoneDuo: .apple
         case .iPhone17ProMax, .iPhone17Pro, .iPhone17Air, .iPadProM5, .iPadPro11M5: .apple
-        case .galaxyS26Ultra, .galaxyS26Plus, .galaxyS26: .samsung
-        case .galaxyS25Ultra, .galaxyS25Plus, .galaxyS25, .galaxyZFold, .galaxyZFlip: .samsung
+        case .galaxyS26Ultra, .galaxyS26Plus, .galaxyS26, .galaxyS26FE,
+             .galaxyZFold8Ultra, .galaxyZFold8, .galaxyZFlip8: .samsung
+        case .galaxyS25Ultra, .galaxyS25Edge, .galaxyS25Plus, .galaxyS25, .galaxyS25FE,
+             .galaxyZFold7, .galaxyZFlip7, .galaxyZFlip7FE, .galaxyZFold, .galaxyZFlip: .samsung
         case .pixel10Pro, .pixel10: .google
         case .other: .other
         }
@@ -586,6 +622,8 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     // Advisory: a record already holding something else keeps it.
 
     private static let legacyAppleFinishes: [DeviceColor] = [.blue, .orange, .silver, .spaceBlack]
+    private static let s26Finishes: [DeviceColor] = [.cobaltViolet, .skyBlue, .black, .white, .silverShadow, .pinkGold]
+    private static let s25Finishes: [DeviceColor] = [.navy, .icyblue, .mint, .silverShadow, .blueblack, .coralRed, .pinkGold]
     private static let topLineStorage: [StorageTier] = [.gb256, .gb512, .tb1, .tb2]
 
     /// Finishes this model ships in; every recorded finish when uncatalogued.
@@ -595,7 +633,34 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         case .iPhoneDuo: [.starWhite, .nightSky]
         case .iPhone17ProMax, .iPhone17Pro, .iPhone17Air, .iPadProM5, .iPadPro11M5:
             Self.legacyAppleFinishes
+        // Samsung — Samsung.com-exclusive colours included.
+        case .galaxyS26Ultra, .galaxyS26Plus, .galaxyS26: Self.s26Finishes
+        case .galaxyS26FE: [.blueberry, .graphite, .pistachio]
+        case .galaxyZFold8Ultra: [.graphite, .cream, .violetShadow, .greenShadow]
+        case .galaxyZFold8: [.graphite, .cream, .lavender, .pistachio]
+        case .galaxyZFlip8: [.graphite, .cream, .pink, .mint]
+        case .galaxyS25Ultra:
+            [.titaniumSilverblue, .titaniumBlack, .titaniumGray, .titaniumWhitesilver, .jadegreen, .jetblack, .pinkGold]
+        case .galaxyS25Edge: [.titaniumSilver, .titaniumIcyblue, .titaniumJetblack]
+        case .galaxyS25Plus, .galaxyS25: Self.s25Finishes
+        case .galaxyS25FE: [.icyblue, .jetblack, .navy, .white]
+        case .galaxyZFold7: [.jetblack, .blueShadow, .silverShadow, .mint]
+        case .galaxyZFlip7: [.jetblack, .blueShadow, .coralRed, .mint]
+        case .galaxyZFlip7FE: [.black, .white]
         default: DeviceColor.allCases.filter { $0 != .unknown && $0 != .titanium }
+        }
+    }
+
+    /// Whether a finish is worth recording: every Apple model, and every model
+    /// with a catalogued palette (the current Samsung lines). Mirrors
+    /// `recordsFinish` on the web and `records_finish` in the API.
+    var recordsFinish: Bool {
+        if make.isApple { return true }
+        return switch self {
+        case .galaxyS26Ultra, .galaxyS26Plus, .galaxyS26, .galaxyS26FE, .galaxyZFold8Ultra,
+             .galaxyZFold8, .galaxyZFlip8, .galaxyS25Ultra, .galaxyS25Edge, .galaxyS25Plus,
+             .galaxyS25, .galaxyS25FE, .galaxyZFold7, .galaxyZFlip7, .galaxyZFlip7FE: true
+        default: false
         }
     }
 
@@ -603,6 +668,12 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     var storageTiers: [StorageTier] {
         switch self {
         case .iPhone18ProMax, .iPhone18Pro, .iPhoneDuo: Self.topLineStorage
+        case .galaxyS26Ultra, .galaxyZFold8Ultra, .galaxyZFold8, .galaxyS25Ultra, .galaxyZFold7:
+            [.gb256, .gb512, .tb1]
+        case .galaxyS26Plus, .galaxyS26, .galaxyZFlip8, .galaxyS25Edge, .galaxyS25Plus, .galaxyZFlip7:
+            [.gb256, .gb512]
+        case .galaxyS26FE, .galaxyS25, .galaxyZFlip7FE: [.gb128, .gb256]
+        case .galaxyS25FE: [.gb128, .gb256, .gb512]
         default: StorageTier.allCases.filter { $0 != .unknown }
         }
     }
@@ -611,9 +682,13 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
     /// doesn't ship in moves to its first one — except Black and Space Black,
     /// the same colour under two generations' names, which swap.
     func fitting(_ color: DeviceColor) -> DeviceColor {
+        // No palette for this model (Pixel, Motorola, generation-less Fold):
+        // record no finish rather than guess one.
+        guard recordsFinish else { return .unknown }
         guard color != .unknown, !finishes.contains(color) else { return color }
-        if color == .spaceBlack, finishes.contains(.black) { return .black }
-        if color == .black, finishes.contains(.spaceBlack) { return .spaceBlack }
+        // "Black" means whichever black the model ships in, when there is one.
+        let blacks = finishes.filter(\.isBlack)
+        if color.isBlack, blacks.count == 1 { return blacks[0] }
         return finishes.first ?? .unknown
     }
 
@@ -641,19 +716,31 @@ nonisolated enum DeviceModel: String, Codable, CaseIterable, Hashable, DeviceFac
         if squashed.contains("iphoneduo") || squashed.contains("iphonefold") || squashed == "duo" {
             return .iPhoneDuo
         }
-        if squashed.contains("fold") { return .galaxyZFold }
-        if squashed.contains("flip") { return .galaxyZFlip }
+        // Foldables, most specific first so "Fold8 Ultra" isn't read as a Fold8.
+        if squashed.contains("fold") {
+            if squashed.contains("fold8") { return squashed.contains("ultra") ? .galaxyZFold8Ultra : .galaxyZFold8 }
+            if squashed.contains("fold7") { return .galaxyZFold7 }
+            return .galaxyZFold
+        }
+        if squashed.contains("flip") {
+            if squashed.contains("flip8") { return .galaxyZFlip8 }
+            if squashed.contains("flip7") { return squashed.contains("flip7fe") ? .galaxyZFlip7FE : .galaxyZFlip7 }
+            return .galaxyZFlip
+        }
         if squashed.contains("pixel10pro") { return .pixel10Pro }
         if squashed.contains("pixel10") { return .pixel10 }
         if squashed.contains("s26") {
             // Ultra and Plus before the base model so they aren't swallowed.
             if squashed.contains("ultra") { return .galaxyS26Ultra }
             if squashed.contains("plus") || cleaned.contains("+") { return .galaxyS26Plus }
+            if squashed.contains("s26fe") { return .galaxyS26FE }
             return .galaxyS26
         }
         if squashed.contains("s25") {
             if squashed.contains("ultra") { return .galaxyS25Ultra }
+            if squashed.contains("edge") { return .galaxyS25Edge }
             if squashed.contains("plus") || cleaned.contains("+") { return .galaxyS25Plus }
+            if squashed.contains("s25fe") { return .galaxyS25FE }
             return .galaxyS25
         }
 
@@ -808,6 +895,35 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
     // iPhone Duo.
     case starWhite = "star_white"
     case nightSky = "night_sky"
+    // Samsung Galaxy — S25/S26 series and the 7th/8th-generation foldables.
+    case white = "white"
+    case cobaltViolet = "cobalt_violet"
+    case skyBlue = "sky_blue"
+    case silverShadow = "silver_shadow"
+    case pinkGold = "pink_gold"
+    case blueberry = "blueberry"
+    case graphite = "graphite"
+    case pistachio = "pistachio"
+    case cream = "cream"
+    case violetShadow = "violet_shadow"
+    case greenShadow = "green_shadow"
+    case lavender = "lavender"
+    case pink = "pink"
+    case mint = "mint"
+    case jetblack = "jetblack"
+    case blueShadow = "blue_shadow"
+    case coralRed = "coral_red"
+    case icyblue = "icyblue"
+    case navy = "navy"
+    case blueblack = "blueblack"
+    case titaniumSilver = "titanium_silver"
+    case titaniumIcyblue = "titanium_icyblue"
+    case titaniumJetblack = "titanium_jetblack"
+    case titaniumSilverblue = "titanium_silverblue"
+    case titaniumBlack = "titanium_black"
+    case titaniumGray = "titanium_gray"
+    case titaniumWhitesilver = "titanium_whitesilver"
+    case jadegreen = "jadegreen"
     /// Non-Apple sheets don't record a finish at all, so "not stated" has to be
     /// representable. Guessing here would show up as a real count.
     case unknown = "unknown"
@@ -826,6 +942,34 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         case .burgundy: "Burgundy"
         case .starWhite: "Star White"
         case .nightSky: "Night Sky"
+        case .white: "White"
+        case .cobaltViolet: "Cobalt Violet"
+        case .skyBlue: "Sky Blue"
+        case .silverShadow: "Silver Shadow"
+        case .pinkGold: "Pink Gold"
+        case .blueberry: "Blueberry"
+        case .graphite: "Graphite"
+        case .pistachio: "Pistachio"
+        case .cream: "Cream"
+        case .violetShadow: "Violet Shadow"
+        case .greenShadow: "Green Shadow"
+        case .lavender: "Lavender"
+        case .pink: "Pink"
+        case .mint: "Mint"
+        case .jetblack: "Jetblack"
+        case .blueShadow: "Blue Shadow"
+        case .coralRed: "Coral Red"
+        case .icyblue: "Icyblue"
+        case .navy: "Navy"
+        case .blueblack: "Blueblack"
+        case .titaniumSilver: "Titanium Silver"
+        case .titaniumIcyblue: "Titanium Icyblue"
+        case .titaniumJetblack: "Titanium Jetblack"
+        case .titaniumSilverblue: "Titanium Silverblue"
+        case .titaniumBlack: "Titanium Black"
+        case .titaniumGray: "Titanium Gray"
+        case .titaniumWhitesilver: "Titanium Whitesilver"
+        case .jadegreen: "Jadegreen"
         case .unknown: "Unknown"
         }
     }
@@ -848,6 +992,34 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         // is steel: a white swatch vanishes on a light card.
         case .starWhite: Color(red: 0.88, green: 0.87, blue: 0.83)
         case .nightSky: Color(red: 0.14, green: 0.17, blue: 0.25)
+        case .white: Color(red: 0.95, green: 0.95, blue: 0.94)
+        case .cobaltViolet: Color(red: 0.29, green: 0.25, blue: 0.56)
+        case .skyBlue: Color(red: 0.56, green: 0.72, blue: 0.87)
+        case .silverShadow: Color(red: 0.65, green: 0.67, blue: 0.69)
+        case .pinkGold: Color(red: 0.88, green: 0.7, blue: 0.64)
+        case .blueberry: Color(red: 0.23, green: 0.25, blue: 0.47)
+        case .graphite: Color(red: 0.24, green: 0.24, blue: 0.25)
+        case .pistachio: Color(red: 0.73, green: 0.79, blue: 0.6)
+        case .cream: Color(red: 0.93, green: 0.89, blue: 0.81)
+        case .violetShadow: Color(red: 0.44, green: 0.39, blue: 0.53)
+        case .greenShadow: Color(red: 0.36, green: 0.45, blue: 0.38)
+        case .lavender: Color(red: 0.73, green: 0.66, blue: 0.84)
+        case .pink: Color(red: 0.91, green: 0.66, blue: 0.73)
+        case .mint: Color(red: 0.66, green: 0.85, blue: 0.75)
+        case .jetblack: Color(red: 0.09, green: 0.1, blue: 0.11)
+        case .blueShadow: Color(red: 0.24, green: 0.33, blue: 0.45)
+        case .coralRed: Color(red: 0.85, green: 0.35, blue: 0.31)
+        case .icyblue: Color(red: 0.66, green: 0.78, blue: 0.87)
+        case .navy: Color(red: 0.14, green: 0.19, blue: 0.31)
+        case .blueblack: Color(red: 0.12, green: 0.15, blue: 0.2)
+        case .titaniumSilver: Color(red: 0.7, green: 0.71, blue: 0.72)
+        case .titaniumIcyblue: Color(red: 0.65, green: 0.74, blue: 0.8)
+        case .titaniumJetblack: Color(red: 0.13, green: 0.14, blue: 0.15)
+        case .titaniumSilverblue: Color(red: 0.55, green: 0.62, blue: 0.7)
+        case .titaniumBlack: Color(red: 0.16, green: 0.17, blue: 0.18)
+        case .titaniumGray: Color(red: 0.48, green: 0.49, blue: 0.5)
+        case .titaniumWhitesilver: Color(red: 0.87, green: 0.87, blue: 0.88)
+        case .jadegreen: Color(red: 0.44, green: 0.61, blue: 0.54)
         case .unknown: Color.secondary
         }
     }
@@ -857,16 +1029,18 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
     /// it resolves to the 18-series Black or the 17's Space Black.
     static func parse(_ raw: String, model: DeviceModel? = nil) -> DeviceColor {
         let parsed = parseIgnoringModel(raw)
-        // Only ever relabels black ↔ Space Black; never invents a finish.
-        guard let model, parsed == .spaceBlack || parsed == .black else { return parsed }
-        let offered = model.finishes
-        if parsed == .spaceBlack, offered.contains(.black), !offered.contains(.spaceBlack) {
-            return .black
+        // Only ever relabels within the black family, and only when the model
+        // ships in exactly one black; never invents a finish.
+        guard let model, parsed.isBlack, model.recordsFinish, !model.finishes.contains(parsed) else {
+            return parsed
         }
-        if parsed == .black, offered.contains(.spaceBlack), !offered.contains(.black) {
-            return .spaceBlack
-        }
-        return parsed
+        let blacks = model.finishes.filter(\.isBlack)
+        return blacks.count == 1 ? blacks[0] : parsed
+    }
+
+    /// Every maker's black — what a bare "black" on a sheet could mean.
+    var isBlack: Bool {
+        [.black, .spaceBlack, .jetblack, .titaniumBlack, .titaniumJetblack].contains(self)
     }
 
     private static func parseIgnoringModel(_ raw: String) -> DeviceColor {
@@ -875,6 +1049,14 @@ nonisolated enum DeviceColor: String, Codable, CaseIterable, Hashable, DeviceFac
         switch cleaned {
         case "sblk", "space black", "spaceblack", "black": return .spaceBlack
         default: break
+        }
+        // Multi-word Samsung names, matched whole before the loose rules below
+        // read "Titanium Silverblue" as Titanium or "Silver Shadow" as Silver.
+        let bare = squashed.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        if let exact = DeviceColor.allCases.first(where: {
+            $0.rawValue.replacingOccurrences(of: "_", with: "") == bare
+        }) {
+            return exact
         }
         if cleaned.contains("glacier") { return .glacier }
         if cleaned.contains("burgundy") { return .burgundy }
