@@ -2027,3 +2027,58 @@ struct SamsungLineupTests {
         #expect(DeviceModel.galaxyZFold7.fitting(DeviceColor.spaceBlack) == .jetblack)
     }
 }
+
+@Suite("Previously tracked")
+struct TrackingHistoryTests {
+
+    private let payload = """
+    {"id":"0b8f2f8e-5d0c-4f7e-9a7e-2a8c7f0c1d11","device_id":null,"imei":"351687741460108",
+     "make":"samsung","model":"galaxy_s25_ultra","phone_number":"9725550101",
+     "iccid":"8901260000000000011","assigned_to":"Moe","holder":"Moe","note":"bill",
+     "tracked_at":"2026-10-01T09:00:00.000001Z","tracked_by":"clerk",
+     "released_at":"2026-11-01T09:00:00.000001Z","released_by":"clerk",
+     "paid_at":"2026-10-15T09:00:00.000001Z","paid_by":"clerk",
+     "is_open":false,"is_paid":true,"has_line":true}
+    """
+
+    private func decode(_ json: String) throws -> TrackingStint {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            return try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(raw)
+        }
+        return try decoder.decode(TrackingStint.self, from: Data(json.utf8))
+    }
+
+    @Test("Decodes the server's shape")
+    func decodes() throws {
+        let stint = try decode(payload)
+        #expect(stint.deviceID == nil)
+        #expect(stint.isPaid && stint.hasLine && !stint.isOpen)
+        #expect(stint.formattedIMEI == "35 168774 146010 8")
+        #expect(stint.modelName == DeviceModel.galaxyS25Ultra.displayName)
+        #expect(stint.releasedAt != nil)
+    }
+
+    @Test("Missing flags fall back to the dates")
+    func fallbacks() throws {
+        let stint = try decode("""
+        {"id":"0b8f2f8e-5d0c-4f7e-9a7e-2a8c7f0c1d12","tracked_at":"2026-10-01T09:00:00.000001Z",
+         "released_at":null,"paid_at":null,"model":"some_future_phone"}
+        """)
+        #expect(stint.isOpen && !stint.isPaid && !stint.hasLine)
+        #expect(stint.modelName == "some_future_phone")
+    }
+
+    @Test("Board stages filter rather than partition")
+    func stages() {
+        var paidInstalled = makeDevice(status: .installed)
+        paidInstalled.paidAt = Date()
+        let open = makeDevice(status: .notInstalled)
+        #expect(TrackingView.Stage.installed.includes(paidInstalled))
+        #expect(TrackingView.Stage.paid.includes(paidInstalled))
+        #expect(!TrackingView.Stage.open.includes(paidInstalled))
+        #expect(TrackingView.Stage.open.includes(open))
+        #expect(TrackingView.Stage.all.includes(open))
+    }
+}

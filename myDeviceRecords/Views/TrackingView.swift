@@ -20,23 +20,71 @@ import SwiftUI
 struct TrackingView: View {
     @Environment(InventoryStore.self) private var store
 
+    /// The board as it is now, or everything that has come off it.
+    enum Mode: String, CaseIterable, Identifiable {
+        case board, history
+        var id: String { rawValue }
+        var displayName: String { self == .board ? "On the Board" : "Previously Tracked" }
+    }
+
+    /// Where a tracked unit has got to — the same tabs as the web board. They
+    /// filter rather than partition: a unit installed *and* paid shows under
+    /// both, and Open is what none of them covers.
+    enum Stage: String, CaseIterable, Identifiable {
+        case all, open, installed, claimed, paid
+        var id: String { rawValue }
+        var displayName: String {
+            switch self {
+            case .all: "All"
+            case .open: "Open"
+            case .installed: "Installed"
+            case .claimed: "Claimed"
+            case .paid: "Paid"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .all: "square.stack"
+            case .open: "circle.dashed"
+            case .installed: "checkmark.circle"
+            case .claimed: "flag"
+            case .paid: "checkmark.seal"
+            }
+        }
+
+        func includes(_ device: Device) -> Bool {
+            let installed = device.status == .installed
+            let claimed = device.status.isClaimed || device.rewardState == .claimed
+            switch self {
+            case .all: return true
+            case .installed: return installed
+            case .claimed: return claimed
+            case .paid: return device.isPaid
+            case .open: return !installed && !claimed && !device.isPaid
+            }
+        }
+    }
+
+    @State private var mode: Mode = .board
+    @State private var stage: Stage = .all
     @State private var search = ""
     @State private var order: TrackingGroup.Order = .recent
     /// Units queued for the note sheet: one from a row, or a whole group.
     @State private var noteTargets: [Device] = []
 
     private var tracked: [Device] { store.index.trackedDevices }
+    private var staged: [Device] { stage == .all ? tracked : tracked.filter(stage.includes) }
 
     /// The board, searched then grouped. Searching before grouping is what
     /// makes a hit collapse its group away rather than leaving an empty card.
     private var groups: [TrackingGroup] {
         let needle = search.trimmed.lowercased()
         guard !needle.isEmpty else {
-            return TrackingGroup.build(from: tracked, order: order)
+            return TrackingGroup.build(from: staged, order: order)
         }
         // Digits typed with separators still have to find the line and the SIM.
         let bare = needle.filter(\.isNumber)
-        let matched = tracked.filter { device in
+        let matched = staged.filter { device in
             let haystack = [
                 device.imei, device.formattedIMEI, device.imei2, device.serialNumber,
                 device.phoneNumber, device.formattedPhoneNumber,
@@ -51,6 +99,38 @@ struct TrackingView: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                switch mode {
+                case .board: board
+                case .history: TrackingHistoryList()
+                }
+            }
+            .ambientBackground()
+            .navigationTitle(mode == .board ? "Tracking" : "Previously Tracked")
+            .inlineNavigationTitle()
+            .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("View", selection: $mode) {
+                        ForEach(Mode.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            }
+            .sheet(isPresented: .init(
+                get: { !noteTargets.isEmpty },
+                set: { if !$0 { noteTargets = [] } }
+            )) {
+                TrackingNoteSheet(devices: noteTargets) { noteTargets = [] }
+                    .mediumSheet()
+            }
+        }
+    }
+
+    // MARK: - Board
+
+    private var board: some View {
             List {
                 Section {
                     SyncBanner()
@@ -75,10 +155,12 @@ struct TrackingView: View {
                     Section {
                         EmptyStateView(
                             title: "Nothing matches",
-                            message: "No tracked unit matched that search.",
+                            message: stage == .all
+                                ? "No tracked unit matched that search."
+                                : "No \(stage.displayName.lowercased()) unit on the board matches.",
                             symbol: "magnifyingglass",
-                            actionTitle: "Clear Search",
-                            action: { search = "" }
+                            actionTitle: stage == .all ? "Clear Search" : "Show All",
+                            action: { search = ""; stage = .all }
                         )
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -98,14 +180,21 @@ struct TrackingView: View {
             .groupedListStyle()
             .refreshable { await store.refresh() }
             .scrollContentBackground(.hidden)
-            .ambientBackground()
             .animation(.snappy(duration: 0.28), value: groups.map(\.id))
-            .navigationTitle("Tracking")
-            .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
             .inventorySearchable(text: $search, prompt: "IMEI, line, SIM, holder, note")
             .toolbar {
                 ToolbarItem(placement: .barTrailing) {
                     Menu {
+                        Picker("Show", selection: $stage) {
+                            ForEach(Stage.allCases) { option in
+                                Label(
+                                    "\(option.displayName) (\(tracked.filter(option.includes).count))",
+                                    systemImage: option.symbol
+                                )
+                                .tag(option)
+                            }
+                        }
+                        Divider()
                         Picker("Order", selection: $order) {
                             ForEach(TrackingGroup.Order.allCases) { option in
                                 Label(option.displayName, systemImage: option.symbol)
@@ -113,19 +202,16 @@ struct TrackingView: View {
                             }
                         }
                     } label: {
-                        Label("Order", systemImage: "arrow.up.arrow.down")
+                        Label(
+                            "Show and Order",
+                            systemImage: stage == .all
+                                ? "line.3.horizontal.decrease.circle"
+                                : "line.3.horizontal.decrease.circle.fill"
+                        )
                     }
                     .disabled(tracked.isEmpty)
                 }
             }
-            .sheet(isPresented: .init(
-                get: { !noteTargets.isEmpty },
-                set: { if !$0 { noteTargets = [] } }
-            )) {
-                TrackingNoteSheet(devices: noteTargets) { noteTargets = [] }
-                    .mediumSheet()
-            }
-        }
     }
 
     // MARK: - Summary
