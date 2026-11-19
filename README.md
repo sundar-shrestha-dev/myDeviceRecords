@@ -66,6 +66,29 @@ server computes those suggestions, so the web and Apple apps always propose the
 same thing. If the server has no provider key, the panel says so instead of
 failing on every attempt.
 
+The **IMEI Check** tab is the same feature without a record to start from, like
+the web's `/imei-check` page. Type, paste or scan any IMEI or serial, whether
+or not it is in the inventory. The app shows the unit carrying it (the report
+is saved to that unit) and what has already been asked about it, before you
+pay again. **History** searches every stored check by identifier, model,
+carrier or blacklist, filters by result and service, and totals what the shown
+checks cost. Admins also get **Provider connection**, which tests the server's
+key without charging and shows the outbound IP that the imeicheck.net
+whitelist needs.
+
+## Screen sizes and iPhone Duo
+
+Layout follows the width a screen actually has, never the device type
+(`Design/AdaptiveLayout.swift`). iPhone Duo is why. Folded, the app runs on the
+5.4" cover display (about 466 × 678 pt, compact width). Open, it runs on the
+7.6" inner display (about 951 × 669 pt, regular width and height), which still
+reports the phone idiom while `UIScreen.main` keeps describing the cover
+display. So the Overview and IMEI Check tabs switch to two columns when there
+is room (Duo open, iPhone landscape, iPad) and keep their state across a
+fold or unfold. The Duo puts its system bars on the trailing edge, so content
+stays inside the safe area. Apps built with an SDK older than iOS 27.1 are
+letterboxed on the Duo, so build with Xcode 27.1 or later.
+
 ## Tracking board
 
 A unit gets on the board by being tracked from any row in the app — press and

@@ -6,7 +6,7 @@
 import SwiftUI
 
 enum AppTab: Hashable {
-    case dashboard, inventory, tracking, health
+    case dashboard, inventory, tracking, imeiCheck, health
 }
 
 struct RootView: View {
@@ -82,6 +82,12 @@ private struct MainTabs: View {
             }
             Tab("Tracking", systemImage: "pin.fill", value: AppTab.tracking) {
                 TrackingView()
+            }
+            // Any IMEI or serial, in the inventory or not, plus every stored
+            // report — the web's /imei-check page. The per-unit sheet on the
+            // device page stays for checks run from a record.
+            Tab("IMEI Check", systemImage: "checkmark.shield.fill", value: AppTab.imeiCheck) {
+                IMEICheckView()
             }
             Tab("Health", systemImage: "heart.text.square.fill", value: AppTab.health) {
                 InsightsView(tab: $tab)

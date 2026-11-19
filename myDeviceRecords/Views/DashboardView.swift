@@ -16,6 +16,7 @@ struct DashboardView: View {
 
     @State private var selectedAngle: Int?
     @State private var appeared = false
+    @State private var layout: LayoutWidth = .compact
 
     private var index: InventoryIndex { store.index }
 
@@ -45,21 +46,26 @@ struct DashboardView: View {
                     SyncBanner()
                     heroCard
                     statGrid
-                    rewardCard
-                    if !billingDue.isEmpty { billingCard }
-                    if index.nonAppleCount > 0 { fleetCard }
-                    fulfillmentCard
-                    modelMixCard
-                    capacityCard
-                    finishCard
-                    recentCard
+                    // Two columns wherever there is room for them: iPhone Duo
+                    // open, iPhone landscape, iPad. One long column there is a
+                    // phone layout stretched across a canvas that isn't one.
+                    if layout.cardColumns > 1 {
+                        HStack(alignment: .top, spacing: 18) {
+                            VStack(spacing: 18) { pipelineCards }
+                            VStack(spacing: 18) { breakdownCards }
+                        }
+                    } else {
+                        pipelineCards
+                        breakdownCards
+                    }
                     SyncFooter()
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
-                .frame(maxWidth: 900)
+                .frame(maxWidth: layout.contentMaxWidth)
                 .frame(maxWidth: .infinity)
             }
+            .readLayoutWidth(into: $layout)
             .scrollIndicators(.hidden)
             .refreshable { await store.refresh() }
             .ambientBackground()
@@ -89,6 +95,26 @@ struct DashboardView: View {
             try? await Task.sleep(for: .milliseconds(80))
             withAnimation(.snappy(duration: 0.7)) { appeared = true }
         }
+    }
+
+    // MARK: - Columns
+
+    /// Where the stock stands and what to act on.
+    @ViewBuilder
+    private var pipelineCards: some View {
+        rewardCard
+        if !billingDue.isEmpty { billingCard }
+        if index.nonAppleCount > 0 { fleetCard }
+        fulfillmentCard
+    }
+
+    /// What the stock is made of, and what came in last.
+    @ViewBuilder
+    private var breakdownCards: some View {
+        modelMixCard
+        capacityCard
+        finishCard
+        recentCard
     }
 
     // MARK: - Hero
@@ -218,6 +244,8 @@ struct DashboardView: View {
                                 .foregroundStyle(bucket.tint)
                             Text("\(count)")
                                 .metricFont(22)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
                                 .contentTransition(.numericText(value: Double(count)))
                             Text(bucket.shortName)
                                 .font(.caption2)
@@ -401,6 +429,8 @@ struct DashboardView: View {
             Image(systemName: symbol).font(.subheadline).foregroundStyle(tint)
             Text("\(value)")
                 .metricFont(22)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .contentTransition(.numericText(value: Double(value)))
             Text(label)
                 .font(.caption2)
@@ -546,10 +576,13 @@ struct DashboardView: View {
     private var finishCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader(title: "Finishes", subtitle: "Tap to filter", symbol: "paintpalette.fill")
-            // Only finishes actually present: the vocabulary grew to six with
-            // the non-Apple stock, and six fixed columns crush on an iPhone.
+            // Only finishes actually present, and wrapped rather than laid out
+            // in one row. The vocabulary is past twenty finishes with the
+            // Samsung lineup; a single HStack of fixed 42-point swatches has a
+            // minimum width wider than any iPhone, and SwiftUI answers that by
+            // widening the whole dashboard column past the screen edges.
             let present = DeviceColor.allCases.filter { (index.byColor[$0] ?? 0) > 0 }
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 10)], spacing: 14) {
                 ForEach(present) { color in
                     let count = index.byColor[color] ?? 0
                     Button {

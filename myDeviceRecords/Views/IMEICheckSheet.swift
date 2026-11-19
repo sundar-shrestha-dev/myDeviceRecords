@@ -25,7 +25,6 @@ struct IMEICheckSheet: View {
     @State private var isRunning = false
     @State private var isApplying = false
     @State private var error: String?
-    @State private var showingAllFields = false
 
     private var options: [IMEICheckService] { catalogue?.offered(for: device.make) ?? [] }
     private var service: IMEICheckService? { options.first { $0.id == serviceID } }
@@ -118,65 +117,11 @@ struct IMEICheckSheet: View {
 
     private func resultCard(_ check: IMEIRecordCheck) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(check.status.displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(check.status.tint)
-                if check.reused {
-                    Text("Reused")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.quaternary, in: .capsule)
-                }
-                Spacer(minLength: 8)
-                Text("\(check.createdAt.formatted(date: .abbreviated, time: .shortened)) · $\(check.amount)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text(check.serviceTitle).font(.caption).foregroundStyle(.secondary)
+            IMEICheckReportView(check: check)
 
             if !check.isFinal {
                 Button("Refresh Result") { Task { await refreshPending(check) } }
                     .disabled(isRunning)
-            }
-            if check.status == .unsuccessful {
-                Text("The provider has no record for this identifier with this service. Running it again gives the same answer — try a different service.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            ForEach(check.facts) { fact in
-                HStack(alignment: .firstTextBaseline) {
-                    Text(fact.label).font(.subheadline).foregroundStyle(.secondary)
-                    Spacer(minLength: 12)
-                    Text(fact.value)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(fact.tint ?? .primary)
-                        .multilineTextAlignment(.trailing)
-                }
-            }
-
-            if !check.properties.isEmpty {
-                DisclosureGroup(
-                    "All \(check.properties.count) fields",
-                    isExpanded: $showingAllFields
-                ) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(check.properties.keys.sorted(), id: \.self) { key in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(IMEIRecordCheck.humanize(key))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Spacer(minLength: 12)
-                                Text(check.properties[key]?.displayText ?? "—")
-                                    .font(.caption)
-                                    .multilineTextAlignment(.trailing)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-                }
-                .font(.subheadline)
             }
 
             // Proposed, never applied on its own. The server computes these
@@ -225,7 +170,6 @@ struct IMEICheckSheet: View {
             ForEach(history) { check in
                 Button {
                     selected = check
-                    showingAllFields = false
                 } label: {
                     HStack {
                         Text(check.serviceTitle).lineLimit(1)

@@ -2082,3 +2082,59 @@ struct TrackingHistoryTests {
         #expect(TrackingView.Stage.all.includes(open))
     }
 }
+
+// MARK: - IMEI Check lookup
+
+@Suite struct IMEICheckIdentifierTests {
+    @Test func normalizesPastedSeparators() {
+        #expect(IMEICheckIdentifier.normalize(" 35-168774 146.0108 ") == "351687741460108")
+        #expect(IMEICheckIdentifier.normalize("f2lx/9abc12") == "F2LX9ABC12")
+    }
+
+    @Test func acceptsValidIMEIAndSerials() {
+        #expect(IMEICheckIdentifier.problem("351687741460108") == nil)
+        #expect(IMEICheckIdentifier.problem("F2LX9ABC12") == nil)
+        #expect(IMEICheckIdentifier.problem("") == nil)
+    }
+
+    @Test func refusesWhatTheServerWouldRefuse() {
+        #expect(IMEICheckIdentifier.problem("35168774146010")?.contains("15 digits") == true)
+        #expect(IMEICheckIdentifier.problem("351687741460109")?.contains("checksum") == true)
+        #expect(IMEICheckIdentifier.problem("ABC12") != nil)
+        #expect(IMEICheckIdentifier.problem("F2LX9ABC12F2LX9") != nil)
+    }
+
+    @Test func decodesDiagnosisFromAnOlderServer() throws {
+        // No key_problems, no account: both are optional on older servers.
+        let json = Data("""
+        {"configured":true,"key_hint":"ab…yz","base_url":"https://api.imeicheck.net/v1",
+         "outbound_ip":"203.0.113.7","ok":false,"code":"ip_not_allowed","message":"Add the IP."}
+        """.utf8)
+        let report = try JSONDecoder().decode(IMEICheckDiagnosis.self, from: json)
+        #expect(report.outboundIP == "203.0.113.7")
+        #expect(report.keyProblems == nil)
+        #expect(report.balance == nil)
+    }
+}
+
+// MARK: - Adaptive layout
+
+@Suite struct LayoutWidthTests {
+    /// Point widths from the iPhone Duo spec (cover ≈ 466 pt, inner ≈ 951 pt
+    /// open), alongside the phones and tablets the app already ran on.
+    @Test func bandsFollowAvailableWidthNotTheDevice() {
+        #expect(LayoutWidth(width: 375) == .compact)   // iPhone SE / mini
+        #expect(LayoutWidth(width: 440) == .compact)   // Pro Max portrait
+        #expect(LayoutWidth(width: 466) == .compact)   // Duo folded, cover display
+        #expect(LayoutWidth(width: 867) == .regular)   // Duo open, inside its safe area
+        #expect(LayoutWidth(width: 951) == .regular)   // Duo open, full width
+        #expect(LayoutWidth(width: 820) == .regular)   // iPad portrait
+        #expect(LayoutWidth(width: 1180) == .expanded) // iPad landscape
+    }
+
+    @Test func onlyCompactStaysSingleColumn() {
+        #expect(LayoutWidth.compact.cardColumns == 1)
+        #expect(LayoutWidth.regular.cardColumns == 2)
+        #expect(LayoutWidth.expanded.cardColumns == 2)
+    }
+}

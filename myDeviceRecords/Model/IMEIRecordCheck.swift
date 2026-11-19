@@ -68,8 +68,10 @@ nonisolated struct IMEICheckServices: Decodable, Sendable {
 // MARK: - Report
 
 nonisolated struct IMEIRecordCheck: Decodable, Hashable, Identifiable, Sendable {
-    enum Status: String, Decodable, Sendable, FallbackDecodable {
+    enum Status: String, Decodable, Sendable, CaseIterable, Identifiable, FallbackDecodable {
         case waiting, processing, successful, unsuccessful, failed
+
+        var id: String { rawValue }
         // A state the provider adds later reads as still running, so the app
         // offers a refresh instead of trusting an answer that isn't one.
         static var decodingFallback: Status { .processing }
@@ -209,6 +211,64 @@ nonisolated struct IMEIRecordCheckPage: Decodable, Sendable {
     let total: Int
 }
 
+// MARK: - Identifier
+
+/// What the standalone lookup accepts: an IMEI, or a serial for the services
+/// that take one. Same rule as the server and the web page, so a value is
+/// refused here before it can be charged for and refused there.
+nonisolated enum IMEICheckIdentifier {
+    /// Strips the separators people paste in (`35 123456 789012 3`, `F2LX-…`).
+    static func normalize(_ raw: String) -> String {
+        raw.filter { !$0.isWhitespace && !"-/.".contains($0) }.uppercased()
+    }
+
+    /// Why a normalized value can't be checked, or nil when it can (or is empty).
+    static func problem(_ value: String) -> String? {
+        if value.isEmpty { return nil }
+        if value.allSatisfy(\.isNumber) {
+            if value.count != 15 { return "An IMEI has 15 digits; this has \(value.count)." }
+            if !Luhn.isValid(value) { return "That IMEI fails its checksum — check for a mistyped digit." }
+            return nil
+        }
+        let isSerial = (8...14).contains(value.count)
+            && value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        return isSerial ? nil : "A serial number is 8–14 letters and digits."
+    }
+}
+
+// MARK: - Provider connection (admin)
+
+/// The server's own test of its imeicheck.net key. Free: it only reads the
+/// account. Turns "the key was rejected" into the specific fix.
+nonisolated struct IMEICheckDiagnosis: Decodable, Sendable {
+    let configured: Bool
+    /// Enough of the loaded key to recognise it, never enough to use it.
+    let keyHint: String
+    let baseURL: String
+    /// This server's public IP — what an imeicheck.net whitelist must contain.
+    let outboundIP: String
+    /// Hidden or non-ASCII characters in the key. Absent on older servers.
+    let keyProblems: [String]?
+    let ok: Bool
+    /// unauthenticated · ip_not_allowed · api_disabled · client_blocked · not_configured
+    let code: String
+    let message: String
+    let account: [String: JSONValue]?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, ok, code, message, account
+        case keyHint = "key_hint"
+        case baseURL = "base_url"
+        case outboundIP = "outbound_ip"
+        case keyProblems = "key_problems"
+    }
+
+    var balance: String? {
+        guard let value = account?["balance"], !value.isEmpty else { return nil }
+        return value.displayText
+    }
+}
+
 // MARK: - Endpoints
 
 enum IMEICheckAPI {
@@ -229,20 +289,65 @@ enum IMEICheckAPI {
         return page.items
     }
 
+    /// Everything already asked about one IMEI or serial, linked to a unit or not.
+    static func history(forIdentifier identifier: String, limit: Int = 10) async throws -> [IMEIRecordCheck] {
+        let page: IMEIRecordCheckPage = try await client.get(
+            "/v1/imei-checks",
+            query: [
+                URLQueryItem(name: "imei", value: identifier),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]
+        )
+        return page.items
+    }
+
+    /// Every stored check, newest first — the fleet-wide history.
+    static func search(
+        text: String = "",
+        status: IMEIRecordCheck.Status? = nil,
+        serviceID: Int? = nil,
+        limit: Int = 50,
+        offset: Int = 0
+    ) async throws -> IMEIRecordCheckPage {
+        var query = [
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "offset", value: String(offset)),
+        ]
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { query.append(URLQueryItem(name: "q", value: text)) }
+        if let status { query.append(URLQueryItem(name: "status", value: status.rawValue)) }
+        if let serviceID { query.append(URLQueryItem(name: "service_id", value: String(serviceID))) }
+        return try await client.get("/v1/imei-checks", query: query)
+    }
+
     /// Charged unless the server reuses a recent stored answer (`reused`).
     static func run(device: Device, serviceID: Int, refresh: Bool = false) async throws -> IMEIRecordCheck {
-        try await client.post(
-            "/v1/imei-checks",
-            json: [
-                "device_id": device.id.uuidString,
-                // The serial stands in when there is no IMEI — several
-                // services accept one.
-                "imei": device.imei.isEmpty ? device.serialNumber : device.imei,
-                "service_id": serviceID,
-                "refresh": refresh,
-            ],
-            slow: true
+        // The serial stands in when there is no IMEI — several services accept one.
+        try await run(
+            identifier: device.imei.isEmpty ? device.serialNumber : device.imei,
+            deviceID: device.id,
+            serviceID: serviceID,
+            refresh: refresh
         )
+    }
+
+    /// Runs a check for any identifier. Without a unit the server links the
+    /// report to the one unit carrying it, or leaves it unlinked.
+    static func run(
+        identifier: String, deviceID: UUID?, serviceID: Int, refresh: Bool = false
+    ) async throws -> IMEIRecordCheck {
+        var body: [String: Any] = [
+            "imei": identifier,
+            "service_id": serviceID,
+            "refresh": refresh,
+        ]
+        if let deviceID { body["device_id"] = deviceID.uuidString }
+        return try await client.post("/v1/imei-checks", json: body, slow: true)
+    }
+
+    /// Admin only. Never fails with the provider's error — it reports it.
+    static func diagnose() async throws -> IMEICheckDiagnosis {
+        try await client.get("/v1/imei-checks/diagnose")
     }
 
     /// Re-read a pending check. Free — it fetches, it never re-runs.
