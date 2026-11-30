@@ -68,11 +68,14 @@ failing on every attempt.
 
 The **IMEI Check** tab is the same feature without a record to start from, like
 the web's `/imei-check` page. Type, paste or scan any IMEI or serial, whether
-or not it is in the inventory. The app shows the unit carrying it (the report
-is saved to that unit) and what has already been asked about it, before you
-pay again. **History** searches every stored check by identifier, model,
-carrier or blacklist, filters by result and service, and totals what the shown
-checks cost. Admins also get **Provider connection**, which tests the server's
+or not it is in the inventory, or an ICCID or mobile number (scan the SIM's
+barcode, or type the line). A SIM or line is resolved to the unit carrying it
+(you choose when several do), and the check runs on that unit's IMEI. The app
+shows the unit (the report is saved to it) and what has already been asked
+about it, before you pay again. **History** searches every stored check by
+identifier, mobile number, ICCID, model, carrier or blacklist, has dedicated
+mobile-number and ICCID filters that can be combined, filters by result and
+service, and totals what the shown checks cost. Admins also get **Provider connection**, which tests the server's
 key without charging and shows the outbound IP that the imeicheck.net
 whitelist needs.
 

@@ -125,16 +125,35 @@ final class IMEILookupModel {
     var isDiagnosing = false
     var diagnosisError: String?
 
-    var identifier: String { IMEICheckIdentifier.normalize(input) }
-    var problem: String? { IMEICheckIdentifier.problem(identifier) }
-    var isReady: Bool { !identifier.isEmpty && problem == nil }
+    /// Which unit to check when a line or SIM is on more than one.
+    var pickedDeviceID: UUID?
 
-    /// Every unit carrying the identifier. A duplicate is left unlinked rather
-    /// than guessed — the server does the same.
+    private var classified: (lookup: IMEILookup?, problem: String?) { IMEILookup.classify(input) }
+    /// What the field holds: an IMEI, serial, ICCID or mobile number.
+    var lookup: IMEILookup? { classified.lookup }
+    var problem: String? { classified.problem }
+
+    /// Every unit the field points at.
     func matches(in devices: [Device]) -> [Device] {
-        guard isReady else { return [] }
-        let id = identifier
-        return devices.filter { $0.imei == id || $0.imei2 == id || $0.serialNumber.uppercased() == id }
+        lookup?.devices(in: devices) ?? []
+    }
+
+    /// The unit the check is about. For an IMEI or serial on more than one
+    /// unit, none: the check is stored unlinked rather than guessed — as the
+    /// server does. A line or SIM can't be checked without its handset, so a
+    /// duplicate there is put to the person to choose.
+    func device(among matches: [Device]) -> Device? {
+        if matches.count == 1 { return matches[0] }
+        guard lookup?.isLine == true else { return nil }
+        return matches.first { $0.id == pickedDeviceID }
+    }
+
+    /// What the provider is sent: the identifier typed, or for a line or SIM
+    /// the IMEI (else serial) of the unit carrying it. Empty when there is none.
+    func identifier(for device: Device?) -> String {
+        guard let lookup else { return "" }
+        guard lookup.isLine else { return lookup.value }
+        return device.map(IMEILookup.checkIdentifier(for:)) ?? ""
     }
 
     func preselect(from catalogue: IMEICheckServices?, make: DeviceMake?) {
@@ -142,22 +161,33 @@ final class IMEILookupModel {
         serviceID = catalogue.defaults[(make ?? .apple).rawValue] ?? catalogue.services.first?.id
     }
 
+    /// What has already been asked — shown before paying again. For a line or
+    /// SIM, every check about the units carrying it, found by the server.
     func loadEarlier() async {
-        let id = isReady ? identifier : ""
-        guard id != earlierFor else { return }
+        let key = lookup.map { "\($0.kind.rawValue):\($0.value)" } ?? ""
+        guard key != earlierFor else { return }
         earlier = []
-        guard !id.isEmpty else { earlierFor = id; return }
+        guard let lookup else { earlierFor = key; return }
         // Debounced: the field changes a keystroke at a time.
         try? await Task.sleep(for: .milliseconds(300))
         guard !Task.isCancelled else { return }
-        let found = (try? await IMEICheckAPI.history(forIdentifier: id)) ?? []
+        let found: [IMEIRecordCheck]
+        switch lookup.kind {
+        case .phone:
+            found = (try? await IMEICheckAPI.search(phone: lookup.value, limit: 10).items) ?? []
+        case .iccid:
+            found = (try? await IMEICheckAPI.search(iccid: lookup.value, limit: 10).items) ?? []
+        case .imei, .serial:
+            found = (try? await IMEICheckAPI.history(forIdentifier: lookup.value)) ?? []
+        }
         guard !Task.isCancelled else { return }
         earlier = found
-        earlierFor = id
+        earlierFor = key
     }
 
     func run(device: Device?, refresh: Bool) async {
-        guard isReady, let serviceID, !isRunning else { return }
+        let identifier = identifier(for: device)
+        guard !identifier.isEmpty, let serviceID, !isRunning else { return }
         isRunning = true
         error = nil
         defer { isRunning = false }
@@ -205,10 +235,11 @@ final class IMEILookupModel {
         }
     }
 
-    /// Typing a new identifier drops the report for the old one.
+    /// Typing a new identifier drops the report — and the unit picked — for the old one.
     func inputChanged() {
         result = nil
         error = nil
+        pickedDeviceID = nil
     }
 
     private func remember(_ check: IMEIRecordCheck) {
@@ -220,8 +251,37 @@ final class IMEILookupModel {
 
 @Observable
 final class IMEIHistoryModel {
+    /// What is typed and picked, as it stands.
     struct Filter: Hashable {
         var text = ""
+        var phone = ""
+        var iccid = ""
+        var status: IMEIRecordCheck.Status?
+        var serviceID: Int?
+
+        /// The line, normalized — only once all 10 digits are in, since the
+        /// server matches it exactly and half a number would read as "nothing".
+        var completePhone: String? {
+            let line = Phone.normalize(phone)
+            return line.count == 10 ? line : nil
+        }
+
+        var completeICCID: String? {
+            let sim = Phone.normalizeICCID(iccid)
+            return sim.count == 19 || sim.count == 20 ? sim : nil
+        }
+
+        /// What is actually sent. Typing a partial number changes `Filter`
+        /// but not this, so it doesn't refetch on every digit.
+        var query: Query {
+            Query(text: text, phone: completePhone, iccid: completeICCID, status: status, serviceID: serviceID)
+        }
+    }
+
+    struct Query: Hashable {
+        var text: String
+        var phone: String?
+        var iccid: String?
         var status: IMEIRecordCheck.Status?
         var serviceID: Int?
     }
@@ -233,33 +293,35 @@ final class IMEIHistoryModel {
     var total = 0
     var isLoading = false
     var error: String?
-    private var loaded: Filter?
+    private var loaded: Query?
 
     var spent: Double { rows.reduce(0) { $0 + (Double($1.amount) ?? 0) } }
-    var isFiltered: Bool { filter != Filter() }
+    var isFiltered: Bool { filter.query != Filter().query }
 
     /// Loads the first page for the current filter, unless it already has —
     /// coming back to the tab keeps the pages already fetched.
     func loadIfNeeded() async {
-        guard loaded != filter else { return }
+        guard loaded != filter.query else { return }
         await load(offset: 0)
     }
 
     func load(offset: Int) async {
-        let requested = filter
+        let requested = filter.query
         isLoading = true
         error = nil
         defer { isLoading = false }
         do {
             let page = try await IMEICheckAPI.search(
                 text: requested.text,
+                phone: requested.phone,
+                iccid: requested.iccid,
                 status: requested.status,
                 serviceID: requested.serviceID,
                 limit: Self.pageSize,
                 offset: offset
             )
             // A slow answer for a filter that has since changed is dropped.
-            guard requested == filter else { return }
+            guard requested == filter.query else { return }
             rows = offset == 0 ? page.items : rows + page.items.filter { new in !rows.contains { $0.id == new.id } }
             total = page.total
             loaded = requested
@@ -283,7 +345,9 @@ private struct IMEILookupPanel: View {
     @State private var scanning: ScanField?
 
     private var matches: [Device] { model.matches(in: store.devices) }
-    private var device: Device? { matches.count == 1 ? matches.first : nil }
+    private var device: Device? { model.device(among: matches) }
+    /// Something the provider can be sent — typed, or found through a line or SIM.
+    private var canRun: Bool { !model.identifier(for: device).isEmpty }
     private var isDisabled: Bool { catalogue?.configured == false }
     private var service: IMEICheckService? {
         catalogue?.services.first { $0.id == model.serviceID }
@@ -310,7 +374,7 @@ private struct IMEILookupPanel: View {
             }
             if auth.isAdmin { IMEIConnectionCard(model: model) }
         }
-        .task(id: model.isReady ? model.identifier : "") { await model.loadEarlier() }
+        .task(id: model.lookup) { await model.loadEarlier() }
         .task(id: PreselectKey(hasCatalogue: catalogue != nil, make: device?.make)) {
             model.preselect(from: catalogue, make: device?.make)
         }
@@ -341,36 +405,46 @@ private struct IMEILookupPanel: View {
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("IMEI or serial number")
+                Text("IMEI, serial, ICCID or mobile number")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
-                    TextField("15-digit IMEI, or serial", text: $model.input)
+                    TextField("IMEI, serial, ICCID or number", text: $model.input)
                         .font(.system(.body, design: .monospaced))
                         .uppercaseInput()
                         .autocorrectionDisabled()
                         .submitLabel(.search)
                         .onSubmit { Task { await model.run(device: device, refresh: false) } }
                         .onChange(of: model.input) { model.inputChanged() }
-                    if model.isReady {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .accessibilityLabel("Valid identifier")
+                    if let lookup = model.lookup {
+                        // Says how the input was read, so a 10-digit line is
+                        // never mistaken for a short IMEI or the other way round.
+                        HStack(spacing: 4) {
+                            Text(lookup.kind.label)
+                                .font(.caption2.weight(.semibold))
+                            Image(systemName: "checkmark.circle.fill")
+                        }
+                        .foregroundStyle(.green)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Read as \(lookup.kind.label)")
                     }
-                    Button {
-                        scanning = .imei
+                    Menu {
+                        Button("Scan IMEI", systemImage: "barcode") { scanning = .imei }
+                        Button("Scan ICCID", systemImage: "simcard") { scanning = .iccid }
                     } label: {
                         Image(systemName: "barcode.viewfinder")
                     }
+                    .menuStyle(.button)
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Scan IMEI barcode")
+                    .fixedSize()
+                    .accessibilityLabel("Scan a barcode")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 12, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(model.isReady ? Color.green.opacity(0.4) : .primary.opacity(0.08))
+                        .strokeBorder(model.lookup != nil ? Color.green.opacity(0.4) : .primary.opacity(0.08))
                 }
 
                 if let problem = model.problem {
@@ -380,7 +454,9 @@ private struct IMEILookupPanel: View {
                 }
             }
 
-            if model.isReady { matchRow }
+            if let lookup = model.lookup {
+                if lookup.isLine { lineMatchRow(lookup) } else { matchRow }
+            }
 
             if catalogue?.configured == true {
                 VStack(alignment: .leading, spacing: 6) {
@@ -414,7 +490,7 @@ private struct IMEILookupPanel: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.accent)
-            .disabled(!model.isReady || model.serviceID == nil || isDisabled || model.isRunning)
+            .disabled(!canRun || model.serviceID == nil || isDisabled || model.isRunning)
 
             if let result = model.result, result.isFinal, result.reused {
                 Button("Pay for a Fresh Report") {
@@ -473,6 +549,93 @@ private struct IMEILookupPanel: View {
                 Text("Not in the inventory. The check is still stored and can be found under History.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 12, style: .continuous))
+    }
+
+    /// Where an ICCID or mobile number leads: the unit carrying it, a choice
+    /// when more than one does, or why there is nothing to check.
+    @ViewBuilder
+    private func lineMatchRow(_ lookup: IMEILookup) -> some View {
+        let what = lookup.kind == .phone ? "line" : "SIM"
+        Group {
+            if matches.isEmpty {
+                Text("No unit in the inventory carries the \(what) \(lookup.formatted). A record check needs the handset — enter its IMEI or serial instead.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if let device {
+                let identifier = IMEILookup.checkIdentifier(for: device)
+                VStack(alignment: .leading, spacing: 6) {
+                    NavigationLink(value: device) {
+                        HStack(spacing: 10) {
+                            DeviceGlyph(device: device, size: 30)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(lookup.kind.label) \(lookup.formatted) · \(device.model.displayName)")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(2)
+                                if identifier.isEmpty {
+                                    Text("This unit has no IMEI or serial on record to check.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    Text("Checks \(device.imei.isEmpty ? "serial" : "IMEI") \(identifier) · saved to this unit")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    if matches.count > 1 {
+                        Button("Choose a different unit (\(matches.count) carry this \(what))") {
+                            model.pickedDeviceID = nil
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(matches.count) units carry this \(what). Choose the handset to check:")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    ForEach(matches) { candidate in
+                        Button {
+                            model.pickedDeviceID = candidate.id
+                        } label: {
+                            HStack(spacing: 10) {
+                                DeviceGlyph(device: candidate, size: 26)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(candidate.model.displayName)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(candidate.isAssigned ? candidate.displayAssignee : "Unassigned")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 6)
+                                Text(IMEILookup.checkIdentifier(for: candidate).isEmpty
+                                     ? "no IMEI"
+                                     : IMEILookup.checkIdentifier(for: candidate))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -680,7 +843,7 @@ private struct IMEIHistoryPanel: View {
             }
         }
         // Debounced so a search runs once typing pauses, not per keystroke.
-        .task(id: model.filter) {
+        .task(id: model.filter.query) {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             await model.loadIfNeeded()
@@ -691,7 +854,7 @@ private struct IMEIHistoryPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search IMEI, model, carrier, blacklist…", text: $model.filter.text)
+                TextField("Search IMEI, number, ICCID, model, carrier…", text: $model.filter.text)
                     .autocorrectionDisabled()
                     .noAutocapitalization()
                 if !model.filter.text.isEmpty {
@@ -708,6 +871,12 @@ private struct IMEIHistoryPanel: View {
             .padding(.vertical, 10)
             .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 12, style: .continuous))
 
+            // Side by side where they fit (iPad, Duo open), stacked on a phone.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) { phoneField; iccidField }
+                VStack(spacing: 8) { phoneField; iccidField }
+            }
+
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { statusPicker; servicePicker; Spacer(minLength: 0) }
                 VStack(alignment: .leading, spacing: 4) { statusPicker; servicePicker }
@@ -718,6 +887,56 @@ private struct IMEIHistoryPanel: View {
                 .foregroundStyle(.secondary)
         }
         .cardSurface(padding: 16)
+    }
+
+    private var phoneField: some View {
+        numberField(
+            "Mobile number", symbol: "phone.fill", text: $model.filter.phone,
+            hint: !model.filter.phone.isEmpty && model.filter.completePhone == nil
+                ? "Enter all 10 digits to filter" : nil
+        )
+    }
+
+    private var iccidField: some View {
+        numberField(
+            "ICCID (SIM number)", symbol: "simcard.fill", text: $model.filter.iccid,
+            hint: !model.filter.iccid.isEmpty && model.filter.completeICCID == nil
+                ? "Enter all 19–20 digits to filter" : nil
+        )
+    }
+
+    /// A line or SIM filter: digits in, any separators tolerated.
+    private func numberField(
+        _ title: String, symbol: String, text: Binding<String>, hint: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                TextField(title, text: text)
+                    .font(.system(.subheadline, design: .monospaced))
+                    .phoneKeyboard()
+                    .autocorrectionDisabled()
+                if !text.wrappedValue.isEmpty {
+                    Button {
+                        text.wrappedValue = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Clear \(title)")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 10, style: .continuous))
+            if let hint {
+                Text(hint).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minWidth: 200, maxWidth: .infinity)
     }
 
     private var statusPicker: some View {
@@ -795,6 +1014,12 @@ private struct IMEICheckList: View {
                         Text(check.query)
                             .font(.caption.monospaced())
                             .lineLimit(1)
+                        if let line = check.phoneNumber, !line.isEmpty {
+                            Text(Phone.formatDisplay(line))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Text(check.modelDescription.isEmpty
                          ? check.serviceTitle

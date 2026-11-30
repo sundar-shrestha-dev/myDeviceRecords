@@ -2138,3 +2138,60 @@ struct TrackingHistoryTests {
         #expect(LayoutWidth.expanded.cardColumns == 2)
     }
 }
+
+// MARK: - IMEI Check lookup by line or SIM
+
+/// Same cases as the web app's tests/imeiLookup.test.mjs, so the two read an
+/// input the same way.
+@Suite struct IMEILookupTests {
+    private func kind(_ raw: String) -> IMEILookup.Kind? { IMEILookup.classify(raw).lookup?.kind }
+    private func value(_ raw: String) -> String? { IMEILookup.classify(raw).lookup?.value }
+
+    @Test func readsEachKindHoweverItIsPasted() {
+        #expect(kind("35 168774 146010 8") == .imei)
+        #expect(kind("f2lx-9abc12") == .serial)
+        #expect(value("f2lx-9abc12") == "F2LX9ABC12")
+        #expect(kind("8901 2600 0000 0000 029") == .iccid)
+        #expect(value("8901-2600-0000-0000-029") == "8901260000000000029")
+        #expect(kind("89012600000000000291") == .iccid)
+        #expect(kind("469-555-0142") == .phone)
+        #expect(value("+1 (469) 555-0142") == "4695550142")
+        #expect(value("14695550142") == "4695550142")
+    }
+
+    @Test func saysWhyAnInputCannotBeLookedUp() {
+        #expect(IMEILookup.classify("351687741460109").problem?.contains("checksum") == true)
+        #expect(IMEILookup.classify("1234567890123456789").problem?.contains("starts with 89") == true)
+        #expect(IMEILookup.classify("12345").problem?.contains("5 digits") == true)
+        #expect(IMEILookup.classify("AB12").problem?.contains("serial") == true)
+        #expect(IMEILookup.classify("   ").lookup == nil)
+        #expect(IMEILookup.classify("   ").problem == nil)
+    }
+
+    @Test func resolvesALineOrSIMToTheUnitsCarryingIt() {
+        let a = makeDevice(imei: "351687741460108", phone: "4695550142", iccid: "8901260000000000029")
+        let b = makeDevice(imei: "356735111052321", phone: "4695550142")
+        let c = makeDevice(imei: "356735111052339", iccid: "8901260000000000037")
+        let devices = [a, b, c]
+        func ids(_ raw: String) -> [UUID] {
+            IMEILookup.classify(raw).lookup?.devices(in: devices).map(\.id) ?? []
+        }
+
+        #expect(ids("(469) 555-0142") == [a.id, b.id])  // a line on two handsets
+        #expect(ids("8901 2600 0000 0000 029") == [a.id])
+        #expect(ids("8901260000000000037") == [c.id])
+        #expect(ids("469-555-0199").isEmpty)
+        #expect(IMEILookup.checkIdentifier(for: a) == "351687741460108")
+        #expect(IMEILookup.classify("4695550142").lookup?.formatted == "469-555-0142")
+    }
+
+    @Test func historyOnlyFiltersByAWholeNumber() {
+        var filter = IMEIHistoryModel.Filter()
+        filter.phone = "469-555"
+        #expect(filter.query.phone == nil)   // half a number doesn't filter, or refetch
+        filter.phone = "469-555-0142"
+        #expect(filter.query.phone == "4695550142")
+        filter.iccid = "8901 2600 0000 0000 029"
+        #expect(filter.query.iccid == "8901260000000000029")
+    }
+}

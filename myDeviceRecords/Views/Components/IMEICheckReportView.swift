@@ -35,6 +35,17 @@ struct IMEICheckReportView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // What the check can be found by besides its IMEI: the line and
+            // SIM of the unit it is about.
+            if showsIdentifier {
+                if let line = check.phoneNumber, !line.isEmpty {
+                    DetailRow(label: "Mobile number", value: Phone.formatDisplay(line), monospaced: true)
+                }
+                if let sim = check.iccid, !sim.isEmpty {
+                    DetailRow(label: "ICCID", value: Phone.formatICCID(sim), monospaced: true)
+                }
+            }
+
             ForEach(check.facts) { fact in
                 HStack(alignment: .firstTextBaseline) {
                     Text(fact.label).font(.subheadline).foregroundStyle(.secondary)

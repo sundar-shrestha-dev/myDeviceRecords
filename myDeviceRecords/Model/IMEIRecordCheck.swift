@@ -124,9 +124,13 @@ nonisolated struct IMEIRecordCheck: Decodable, Hashable, Identifiable, Sendable 
     let reused: Bool
     /// Record fields the linked unit disagrees with, and what this check says.
     var suggested: [String: String]
+    /// The linked unit's line and SIM now, digits only. Nil on older servers.
+    let phoneNumber: String?
+    let iccid: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, query, status, amount, carrier, properties, reused, suggested
+        case id, query, status, amount, carrier, properties, reused, suggested, iccid
+        case phoneNumber = "phone_number"
         case deviceID = "device_id"
         case serviceID = "service_id"
         case serviceTitle = "service_title"
@@ -236,6 +240,98 @@ nonisolated enum IMEICheckIdentifier {
     }
 }
 
+// MARK: - Lookup
+
+/// What the IMEI Check lookup accepts, and how it finds the handset to check.
+///
+/// The provider only ever checks an IMEI or a serial. People also know a unit
+/// by its SIM (ICCID) or its line (mobile number), so those are accepted too
+/// and resolved to the inventory unit carrying them — the check then runs on
+/// that unit's IMEI. Mirrors `src/lib/imeiLookup.ts` in the web app, so both
+/// read an input the same way.
+nonisolated struct IMEILookup: Hashable, Sendable {
+    enum Kind: String, Hashable, Sendable {
+        case imei, serial, iccid, phone
+
+        var label: String {
+            switch self {
+            case .imei: "IMEI"
+            case .serial: "Serial"
+            case .iccid: "ICCID"
+            case .phone: "Mobile number"
+            }
+        }
+    }
+
+    let kind: Kind
+    /// Normalized the way the server stores it.
+    let value: String
+
+    /// An ICCID or a number names a SIM or a line, not a handset.
+    var isLine: Bool { kind == .iccid || kind == .phone }
+
+    /// `469-555-0142`, `8901 2600 …` — as people write it.
+    var formatted: String {
+        switch kind {
+        case .phone: Phone.formatDisplay(value)
+        case .iccid: Phone.formatICCID(value)
+        case .imei, .serial: value
+        }
+    }
+
+    /// Reads an input as one of the four kinds, or says why it can't be.
+    /// Both nil for an empty input.
+    static func classify(_ raw: String) -> (lookup: IMEILookup?, problem: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return (nil, nil) }
+
+        // Separators people paste numbers with. `+` and `()` only ever mean a phone.
+        let numberCharacters = CharacterSet(charactersIn: "0123456789 -/.()+").union(.whitespaces)
+        if trimmed.unicodeScalars.allSatisfy(numberCharacters.contains) {
+            let digits = trimmed.filter { $0.isASCII && $0.isNumber }
+            let writtenAsPhone = trimmed.contains { "+()".contains($0) }
+            if !writtenAsPhone, digits.count == 15 {
+                return Luhn.isValid(digits)
+                    ? (IMEILookup(kind: .imei, value: digits), nil)
+                    : (nil, "That IMEI fails its checksum — check for a mistyped digit.")
+            }
+            if !writtenAsPhone, digits.count == 19 || digits.count == 20 {
+                return digits.hasPrefix("89")
+                    ? (IMEILookup(kind: .iccid, value: digits), nil)
+                    : (nil, "An ICCID starts with 89 — check for a mistyped digit.")
+            }
+            let line = Phone.normalize(digits)
+            if line.count == 10 { return (IMEILookup(kind: .phone, value: line), nil) }
+            // A bare run of digits that is none of the above. Serials always
+            // carry letters, so it can't be one.
+            return (nil, "\(digits.count) digits isn't an IMEI (15), an ICCID (19–20) or a mobile number (10).")
+        }
+
+        let serial = IMEICheckIdentifier.normalize(trimmed)
+        if IMEICheckIdentifier.problem(serial) == nil {
+            return (IMEILookup(kind: .serial, value: serial), nil)
+        }
+        return (nil, "Enter an IMEI, a serial (8–14 letters and digits), an ICCID or a mobile number.")
+    }
+
+    /// Every unit the lookup points at. More than one is a real possibility for a line or SIM.
+    func devices(in devices: [Device]) -> [Device] {
+        devices.filter { device in
+            switch kind {
+            case .imei: device.imei == value || device.imei2 == value
+            case .serial: device.serialNumber.uppercased() == value
+            case .iccid: Phone.normalizeICCID(device.iccid) == value
+            case .phone: Phone.normalize(device.phoneNumber) == value
+            }
+        }
+    }
+
+    /// What the provider is sent for a unit: its IMEI, else its serial. Empty when it has neither.
+    static func checkIdentifier(for device: Device) -> String {
+        device.imei.isEmpty ? IMEICheckIdentifier.normalize(device.serialNumber) : device.imei
+    }
+}
+
 // MARK: - Provider connection (admin)
 
 /// The server's own test of its imeicheck.net key. Free: it only reads the
@@ -302,8 +398,14 @@ enum IMEICheckAPI {
     }
 
     /// Every stored check, newest first — the fleet-wide history.
+    ///
+    /// `phone` and `iccid` find the checks about the unit carrying that line
+    /// or SIM; given together, the unit must carry both. `text` also reaches a
+    /// linked unit's line and SIM when it looks like a number.
     static func search(
         text: String = "",
+        phone: String? = nil,
+        iccid: String? = nil,
         status: IMEIRecordCheck.Status? = nil,
         serviceID: Int? = nil,
         limit: Int = 50,
@@ -315,6 +417,8 @@ enum IMEICheckAPI {
         ]
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { query.append(URLQueryItem(name: "q", value: text)) }
+        if let phone, !phone.isEmpty { query.append(URLQueryItem(name: "phone", value: phone)) }
+        if let iccid, !iccid.isEmpty { query.append(URLQueryItem(name: "iccid", value: iccid)) }
         if let status { query.append(URLQueryItem(name: "status", value: status.rawValue)) }
         if let serviceID { query.append(URLQueryItem(name: "service_id", value: String(serviceID))) }
         return try await client.get("/v1/imei-checks", query: query)
