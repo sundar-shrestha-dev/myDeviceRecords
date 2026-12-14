@@ -11,7 +11,7 @@ fields.
 
 | | |
 |---|---|
-| **Search** | Full-text across every field, plus `field:value` scoping — `status:installed`, `carrier:at&t`, `imei:355`. Terms AND together, so each word narrows. Matches are highlighted in the IMEI. Find a unit by its SIM with `iccid:` (whole or part), or paste the ICCID as printed — `8901 2600 0000 0000 177` or dashed — or scan it with the barcode button. |
+| **Search** | Full-text across every field, plus `field:value` scoping — `status:installed`, `carrier:at&t`, `imei:355`. Terms AND together, so each word narrows. Matches are highlighted in the IMEI. Find a unit by its line with `phone:` or by its SIM with `iccid:` (whole or part), or type the number as printed — `(972) 520-4786`, `+1 972 520 4786`, `8901 2600 0000 0000 177` — or scan an ICCID with the barcode button. |
 | **Filter** | 10 facets (model, status, capacity, finish, blacklist, activation, SIM lock, condition, country, data issue) with live counts. Values that would match nothing are disabled. |
 | **Sort** | 8 fields, either direction, with labels in the field's own language — "Newest first", "Largest first" — rather than a bare ascending/descending toggle. |
 | **Group** | 9 groupings with section headers and counts. Sections order meaningfully: capacity by size, status by pipeline stage. |
@@ -158,6 +158,22 @@ xcodebuild test  -scheme myDeviceRecords -destination 'platform=iOS Simulator,na
 ```
 
 129 tests, no network or simulator UI required.
+
+## Versions and releases
+
+Xcode Cloud stamps the version on every build (`ci_scripts/ci_pre_xcodebuild.sh`): the major and
+minor come from `MARKETING_VERSION`, and the patch and build number come from `CI_BUILD_NUMBER`.
+So 1.2 shipping as build 57 is `1.2.57 (57)`. Account shows that next to the API's version. Every
+request sends `X-Client-Version: ios/1.2.57 (57)`, or `macos/…`, so the API can list the builds
+in use.
+
+**Account → Releases** (admins) shows what is running now: this app, the API and the newest web
+build the API has seen. It also lists every build that has called the API since its last deploy,
+plus the release notes for this app (`Model/ReleaseNote.swift`) and the API (`GET /v1/releases`).
+
+**Releasing:** run `Tools/bump-version.sh --bump-minor` and add the matching entry at the top of
+`ReleaseNote.app` in the same commit. Notes are written per release line (`1.2`), since the patch
+is whatever build number CI reaches. A test fails if the newest entry isn't the line being built.
 
 ## macOS notes
 

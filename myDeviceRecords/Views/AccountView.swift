@@ -17,8 +17,10 @@ struct AccountView: View {
     @State private var showingAdmin = false
     @State private var confirmSignOut = false
     @State private var route: Route?
+    /// The API's version, for the version card; nil until it answers.
+    @State private var apiVersion: APIVersionInfo?
 
-    private enum Route: Hashable { case activity, trash }
+    private enum Route: Hashable { case activity, trash, releases }
 
     var body: some View {
         NavigationStack {
@@ -27,6 +29,7 @@ struct AccountView: View {
                     identityCard
                     if auth.isAdmin { adminCard }
                     actionsCard
+                    versionCard
                     activityCard
                 }
                 .padding(.horizontal, 16)
@@ -51,6 +54,7 @@ struct AccountView: View {
                 switch route {
                 case .activity: ActivityView()
                 case .trash: TrashView()
+                case .releases: ReleasesView()
                 }
             }
             .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
@@ -62,6 +66,7 @@ struct AccountView: View {
                 Text("Cached inventory stays on this device until someone signs in again.")
             }
             .task { await loadActivity() }
+            .task { apiVersion = try? await MetaAPI.version() }
         }
     }
 
@@ -114,13 +119,15 @@ struct AccountView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "Administration",
-                subtitle: "Manage accounts and review activity",
+                subtitle: "Manage accounts, review activity and releases",
                 symbol: "key.fill",
                 tint: .purple
             )
             linkRow("Users & Access Log", symbol: "person.2.fill") { showingAdmin = true }
             Divider().padding(.vertical, 2)
             linkRow("Recently Deleted", symbol: "trash.fill") { route = .trash }
+            Divider().padding(.vertical, 2)
+            linkRow("Releases", symbol: "shippingbox.fill") { route = .releases }
         }
         .cardSurface(padding: 18)
     }
@@ -189,6 +196,30 @@ struct AccountView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - Version
+
+    /// Which build is running here and on the server — the first question
+    /// when something behaves differently on two devices.
+    private var versionCard: some View {
+        VStack(spacing: 8) {
+            versionRow("App", AppVersion.label)
+            Divider()
+            versionRow("API", apiVersion?.label ?? "…")
+        }
+        .cardSurface(padding: 16)
+    }
+
+    private func versionRow(_ title: String, _ version: String) -> some View {
+        HStack {
+            Text(title).font(.subheadline.weight(.medium))
+            Spacer()
+            Text(version)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
     }
 
     // MARK: - Activity

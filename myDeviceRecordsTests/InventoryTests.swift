@@ -383,12 +383,38 @@ struct QueryTests {
         #expect(found("8901 2600 0000 0000 999").isEmpty)
     }
 
-    @Test("Only a run of digits that adds up to an ICCID is joined")
-    func iccidJoining() {
-        #expect(SearchTerm.joiningICCIDs(in: "8901 2600 0000 0000 177") == "8901260000000000177")
-        #expect(SearchTerm.joiningICCIDs(in: "moe 8901-2600-0000-0000-1770") == "moe 89012600000000001770")
-        #expect(SearchTerm.joiningICCIDs(in: "s25 256 2025") == "s25 256 2025")
-        #expect(SearchTerm.joiningICCIDs(in: "35 168774 146010 8") == "35 168774 146010 8")
+    @Test("Search finds a unit by its phone number, however it was typed")
+    func phoneSearch() {
+        let lines = InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108", phone: "9725204786"),
+            makeDevice(imei: "357431264701539", phone: "2146560281"),
+            makeDevice(imei: "355190204867956", remark: "box 25"),
+        ])
+        func found(_ text: String) -> [String] {
+            var query = DeviceQuery()
+            query.searchText = text
+            return QueryEngine.run(query, on: lines).allDevices.map(\.imei).sorted()
+        }
+
+        #expect(found("9725204786") == ["351687741460108"])
+        #expect(found("(972) 520-4786") == ["351687741460108"])
+        #expect(found("+1 972 520 4786") == ["351687741460108"])
+        #expect(found("214.656.0281") == ["357431264701539"])
+        #expect(found("phone:+1 (214) 656-0281") == ["357431264701539"])
+        // Part of one, as copied with dots or brackets.
+        #expect(found("972.520") == ["351687741460108"])
+        #expect(found("(214)") == ["357431264701539"])
+        #expect(found("469-555-0000").isEmpty)
+    }
+
+    @Test("Only a run of digits that adds up to a line or an ICCID is joined")
+    func numberJoining() {
+        #expect(SearchTerm.joiningNumbers(in: "8901 2600 0000 0000 177") == "8901260000000000177")
+        #expect(SearchTerm.joiningNumbers(in: "moe 8901-2600-0000-0000-1770") == "moe 89012600000000001770")
+        #expect(SearchTerm.joiningNumbers(in: "(972) 520-4786") == "9725204786")
+        #expect(SearchTerm.joiningNumbers(in: "ks +1 972.520.4786") == "ks 9725204786")
+        #expect(SearchTerm.joiningNumbers(in: "s25 256 2025") == "s25 256 2025")
+        #expect(SearchTerm.joiningNumbers(in: "35 168774 146010 8") == "35 168774 146010 8")
     }
 
     @Test("Multiple terms narrow rather than widen")
@@ -2226,5 +2252,52 @@ struct TrackingHistoryTests {
         #expect(filter.query.phone == "4695550142")
         filter.iccid = "8901 2600 0000 0000 029"
         #expect(filter.query.iccid == "8901260000000000029")
+    }
+}
+
+@Suite("Versions and releases")
+@MainActor
+struct ReleaseTests {
+
+    @Test("The newest release note is the release line being built")
+    func notesMatchVersion() {
+        // Bumping MARKETING_VERSION without writing its notes (or the other way
+        // round) is exactly the drift Account → Releases exists to prevent.
+        #expect(ReleaseNote.app.first?.version == AppVersion.releaseLine(of: AppVersion.marketing))
+    }
+
+    @Test("Release notes are newest first, unique and not empty")
+    func notesAreOrdered() {
+        let versions = ReleaseNote.app.map(\.version)
+        #expect(Set(versions).count == versions.count)
+        #expect(versions == versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending })
+        let dates = ReleaseNote.app.map(\.date)
+        #expect(dates == dates.sorted(by: >))
+        #expect(ReleaseNote.app.allSatisfy { !$0.changes.isEmpty })
+    }
+
+    @Test("The client header names the platform and build")
+    func clientHeader() {
+        #expect(AppVersion.clientHeader.hasPrefix("ios/") || AppVersion.clientHeader.hasPrefix("macos/"))
+        #expect(AppVersion.clientHeader.hasSuffix("(\(AppVersion.build))"))
+        #expect(AppVersion.releaseLine(of: "1.2.57") == "1.2")
+        #expect(AppVersion.releaseLine(of: "1.2") == "1.2")
+    }
+
+    @Test("Decodes the API's release notes")
+    func decodesReleases() throws {
+        let json = Data("""
+        {"api": {"service": "iRecord API", "version": "1.2.0", "commit": "3f2a9c1d8e4b",
+                 "branch": "main", "started_at": "2026-12-14T18:00:00.123456Z"},
+         "clients": [{"platform": "web", "version": "1.1.0+3f2a9c1",
+                      "last_seen": "2026-12-14T18:05:00Z"}],
+         "releases": [{"version": "1.2.0", "date": "2026-12-14", "title": "Search",
+                       "changes": [{"kind": "added", "text": "ICCID search"}]}]}
+        """.utf8)
+        let payload = try APIClient.decoder.decode(APIReleases.self, from: json)
+        #expect(payload.api.label == "1.2.0 (3f2a9c1)")
+        #expect(payload.clients.first?.platformName == "Web")
+        #expect(payload.releases.first?.changes.first?.kind == .added)
+        #expect(payload.releases.first?.displayDate.contains("14") == true)
     }
 }

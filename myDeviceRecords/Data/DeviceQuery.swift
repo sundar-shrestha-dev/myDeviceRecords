@@ -307,7 +307,7 @@ struct SearchTerm: Equatable, Sendable {
     let text: String
 
     static func parse(_ raw: String) -> [SearchTerm] {
-        joiningICCIDs(in: raw.lowercased())
+        joiningNumbers(in: raw.lowercased())
             .split(whereSeparator: \.isWhitespace)
             .compactMap { token in
                 let piece = String(token)
@@ -324,19 +324,26 @@ struct SearchTerm: Equatable, Sendable {
             }
     }
 
-    /// An ICCID pasted or read off a SIM carrier in blocks of four —
-    /// `8901 2600 0000 0000 177` or `8901-2600-…` — closed up into one term.
+    /// A phone number or an ICCID typed the way it is printed — `(972)
+    /// 520-4786`, `+1 972 520 4786`, `8901 2600 0000 0000 177` — closed up
+    /// into one term of bare digits, the way both are stored.
     ///
-    /// Left alone, the spaces split it into five terms that each match some
-    /// other unit's digits, and the dashes match nothing at all. Only a run
-    /// that adds up to an ICCID (19–20 digits from the 89 prefix) is joined,
-    /// so `s25 256` and a holder's name followed by a number stay as typed.
-    static func joiningICCIDs(in text: String) -> String {
-        guard let pattern = try? Regex(#"\d+(?:[ \-]+\d+)+"#) else { return text }
+    /// Left alone, the spaces split it into several terms that each match some
+    /// other unit's digits, and the brackets and `+1` match nothing at all.
+    /// Only a run that adds up to a line (10 digits, or 11 from a leading 1)
+    /// or an ICCID (19–20 from the 89 prefix) is joined, so `s25 256`, a
+    /// spaced IMEI and a holder's name followed by a number stay as typed.
+    static func joiningNumbers(in text: String) -> String {
+        guard let pattern = try? Regex(#"[+(]*\d[\d ().\-]*\d"#) else { return text }
         return text.replacing(pattern) { match in
             let run = String(text[match.range])
             let digits = run.filter(\.isNumber)
-            return (19...20).contains(digits.count) && digits.hasPrefix("89") ? digits : run
+            guard digits.count < run.count else { return run }  // nothing to strip
+            if (19...20).contains(digits.count), digits.hasPrefix("89") { return digits }
+            if digits.count == 10 || (digits.count == 11 && digits.hasPrefix("1")) {
+                return Phone.normalize(digits)
+            }
+            return run
         }
     }
 
@@ -345,6 +352,7 @@ struct SearchTerm: Equatable, Sendable {
     func matches(_ device: Device, haystack: String) -> Bool {
         switch scope {
         case .any:      haystack.contains(text)
+                     || Self.punctuatedDigitsMatch(device.phoneNumber, text)
                      || Self.punctuatedDigitsMatch(device.iccid, text)
         case .imei:     device.imei.contains(text)
                      || device.formattedIMEI.lowercased().contains(text)
@@ -363,7 +371,7 @@ struct SearchTerm: Equatable, Sendable {
         case .color:    device.color.displayName.lowercased().contains(text)
         // Numbers are stored as bare digits, so "214-656" only matches once
         // the separators the user typed are stripped back off.
-        case .phone:    Self.digitsMatch(device.phoneNumber, text)
+        case .phone:    Self.digitsMatch(device.phoneNumber, Phone.normalize(text))
                      || device.formattedPhoneNumber.contains(text)
         case .iccid, .sim: Self.digitsMatch(device.iccid, text)
         case .serial:   device.serialNumber.lowercased().contains(text)
@@ -381,12 +389,15 @@ struct SearchTerm: Equatable, Sendable {
         return stored.filter(\.isNumber).contains(needle)
     }
 
-    /// A bare term of digits and dashes or dots — part of an ICCID copied from
-    /// a bill as `8901-2600-0000` — matched on its digits. Terms with letters
-    /// stay with the haystack, so `s25-ultra` doesn't become a search for 25.
+    /// A bare term of digits and punctuation — part of a number copied as
+    /// `972.520`, `(972)` or `8901-2600-0000` — matched on its digits. Terms
+    /// with letters stay with the haystack, so `s25-ultra` doesn't become a
+    /// search for 25, and fewer than three digits (`+1`) are too common to mean
+    /// anything.
     private static func punctuatedDigitsMatch(_ stored: String, _ typed: String) -> Bool {
         guard typed.contains(where: { !$0.isNumber }),
-              typed.allSatisfy({ $0.isNumber || $0 == "-" || $0 == "." })
+              typed.allSatisfy({ $0.isNumber || "-.()+".contains($0) }),
+              typed.filter(\.isNumber).count >= 3
         else { return false }
         return digitsMatch(stored, typed)
     }

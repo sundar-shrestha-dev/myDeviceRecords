@@ -82,8 +82,9 @@ struct TrackingView: View {
         guard !needle.isEmpty else {
             return TrackingGroup.build(from: staged, order: order)
         }
-        // Digits typed with separators still have to find the line and the SIM.
-        let bare = needle.filter(\.isNumber)
+        // Digits typed with separators still have to find the line and the SIM,
+        // and a line typed with its +1 is the same line without it.
+        let bare = Phone.normalize(needle)
         let matched = staged.filter { device in
             let haystack = [
                 device.imei, device.formattedIMEI, device.imei2, device.serialNumber,
