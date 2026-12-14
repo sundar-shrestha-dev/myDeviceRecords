@@ -12,7 +12,8 @@ nonisolated struct APIVersionInfo: Decodable, Sendable {
     let version: String
     let commit: String
     let branch: String
-    let startedAt: Date
+    /// Nil when the API is older than 1.2.0 and could only report its version.
+    let startedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case service, version, commit, branch
@@ -55,8 +56,29 @@ nonisolated struct APIReleases: Decodable, Sendable {
 enum MetaAPI {
     private static var client: APIClient { .shared }
 
+    /// The root of every API version, which has always named its version.
+    private nonisolated struct RootInfo: Decodable {
+        let service: String?
+        let version: String
+        let commit: String?
+    }
+
+    /// The API's version. One older than 1.2.0 has no /v1/version but names
+    /// its version at `/`, so an app shipped ahead of its API still says which
+    /// API it is talking to.
     static func version() async throws -> APIVersionInfo {
-        try await client.get("/v1/version")
+        do {
+            return try await client.get("/v1/version")
+        } catch APIError.notFound {
+            let root: RootInfo = try await client.get("/", authenticated: false)
+            return APIVersionInfo(
+                service: root.service ?? "iRecord API",
+                version: root.version,
+                commit: root.commit ?? "",
+                branch: "",
+                startedAt: nil
+            )
+        }
     }
 
     /// Admin only.

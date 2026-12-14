@@ -25,6 +25,8 @@ struct ReleasesView: View {
     }
 
     @State private var payload: APIReleases?
+    /// An API deployed before release notes existed: its version, and nothing more.
+    @State private var olderAPI: APIVersionInfo?
     @State private var error: String?
     @State private var isLoading = false
     @State private var component: Component = .app
@@ -68,8 +70,9 @@ struct ReleasesView: View {
             deployedRow(
                 "API",
                 symbol: "server.rack",
-                version: payload?.api.label ?? (isLoading ? "…" : "Unavailable"),
-                detail: payload.map { "Deployed \($0.api.startedAt.formatted(.relative(presentation: .named)))" }
+                version: payload?.api.label ?? olderAPI?.label ?? (isLoading ? "…" : "Unavailable"),
+                detail: payload?.api.startedAt.map { "Deployed \($0.formatted(.relative(presentation: .named)))" }
+                    ?? (olderAPI == nil ? nil : "Older release — deploy time unknown")
             )
             Divider()
             deployedRow(
@@ -79,6 +82,14 @@ struct ReleasesView: View {
                 detail: webBuild.map { "Last seen \($0.lastSeen.formatted(.relative(presentation: .named)))" }
                     ?? (payload == nil ? nil : "Not seen since the API's last deploy")
             )
+            if let olderAPI {
+                Label(
+                    "The API is still on \(olderAPI.version), which can't report release notes or the builds in use. Deploy API 1.2.0 or later to see them.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -155,7 +166,8 @@ struct ReleasesView: View {
                 } else if isLoading {
                     ProgressView().frame(maxWidth: .infinity).padding()
                 } else {
-                    Text("The API's release notes couldn't be loaded.")
+                    Text(olderAPI.map { "API \($0.version) doesn't publish release notes; they start with 1.2.0." }
+                         ?? "The API's release notes couldn't be loaded.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -210,7 +222,14 @@ struct ReleasesView: View {
         defer { isLoading = false }
         do {
             payload = try await MetaAPI.releases()
+            olderAPI = nil
             error = nil
+        } catch APIError.notFound {
+            // Not an error so much as a deploy order: this API predates the
+            // endpoint. Say which version it is instead of "no longer exists".
+            payload = nil
+            olderAPI = try? await MetaAPI.version()
+            error = olderAPI == nil ? APIError.notFound.localizedDescription : nil
         } catch {
             self.error = error.localizedDescription
         }

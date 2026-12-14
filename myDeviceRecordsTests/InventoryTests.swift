@@ -2300,4 +2300,12 @@ struct ReleaseTests {
         #expect(payload.releases.first?.changes.first?.kind == .added)
         #expect(payload.releases.first?.displayDate.contains("14") == true)
     }
+
+    @Test("An API too old to report its start time still decodes")
+    func decodesOlderVersion() throws {
+        let json = Data(#"{"service": "iRecord API", "version": "1.2.0", "commit": "", "branch": ""}"#.utf8)
+        let version = try APIClient.decoder.decode(APIVersionInfo.self, from: json)
+        #expect(version.startedAt == nil)
+        #expect(version.label == "1.2.0")
+    }
 }
