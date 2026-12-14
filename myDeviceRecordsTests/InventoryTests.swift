@@ -383,12 +383,38 @@ struct QueryTests {
         #expect(found("8901 2600 0000 0000 999").isEmpty)
     }
 
-    @Test("Only a run of digits that adds up to an ICCID is joined")
-    func iccidJoining() {
-        #expect(SearchTerm.joiningICCIDs(in: "8901 2600 0000 0000 177") == "8901260000000000177")
-        #expect(SearchTerm.joiningICCIDs(in: "moe 8901-2600-0000-0000-1770") == "moe 89012600000000001770")
-        #expect(SearchTerm.joiningICCIDs(in: "s25 256 2025") == "s25 256 2025")
-        #expect(SearchTerm.joiningICCIDs(in: "35 168774 146010 8") == "35 168774 146010 8")
+    @Test("Search finds a unit by its phone number, however it was typed")
+    func phoneSearch() {
+        let lines = InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108", phone: "9725204786"),
+            makeDevice(imei: "357431264701539", phone: "2146560281"),
+            makeDevice(imei: "355190204867956", remark: "box 25"),
+        ])
+        func found(_ text: String) -> [String] {
+            var query = DeviceQuery()
+            query.searchText = text
+            return QueryEngine.run(query, on: lines).allDevices.map(\.imei).sorted()
+        }
+
+        #expect(found("9725204786") == ["351687741460108"])
+        #expect(found("(972) 520-4786") == ["351687741460108"])
+        #expect(found("+1 972 520 4786") == ["351687741460108"])
+        #expect(found("214.656.0281") == ["357431264701539"])
+        #expect(found("phone:+1 (214) 656-0281") == ["357431264701539"])
+        // Part of one, as copied with dots or brackets.
+        #expect(found("972.520") == ["351687741460108"])
+        #expect(found("(214)") == ["357431264701539"])
+        #expect(found("469-555-0000").isEmpty)
+    }
+
+    @Test("Only a run of digits that adds up to a line or an ICCID is joined")
+    func numberJoining() {
+        #expect(SearchTerm.joiningNumbers(in: "8901 2600 0000 0000 177") == "8901260000000000177")
+        #expect(SearchTerm.joiningNumbers(in: "moe 8901-2600-0000-0000-1770") == "moe 89012600000000001770")
+        #expect(SearchTerm.joiningNumbers(in: "(972) 520-4786") == "9725204786")
+        #expect(SearchTerm.joiningNumbers(in: "ks +1 972.520.4786") == "ks 9725204786")
+        #expect(SearchTerm.joiningNumbers(in: "s25 256 2025") == "s25 256 2025")
+        #expect(SearchTerm.joiningNumbers(in: "35 168774 146010 8") == "35 168774 146010 8")
     }
 
     @Test("Multiple terms narrow rather than widen")
