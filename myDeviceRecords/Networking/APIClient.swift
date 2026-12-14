@@ -109,7 +109,7 @@ actor APIClient {
     /// `ISO8601FormatStyle` rather than `ISO8601DateFormatter`: the strategy
     /// closure is `@Sendable`, and the format style is a `Sendable` value type
     /// whereas the formatter is a non-Sendable class.
-    private static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
         let plain = Date.ISO8601FormatStyle()
 
@@ -200,6 +200,8 @@ actor APIClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        // Lets the API list which app builds are in use (Account → Releases).
+        request.setValue(AppVersion.clientHeader, forHTTPHeaderField: "X-Client-Version")
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -2254,3 +2254,50 @@ struct TrackingHistoryTests {
         #expect(filter.query.iccid == "8901260000000000029")
     }
 }
+
+@Suite("Versions and releases")
+@MainActor
+struct ReleaseTests {
+
+    @Test("The newest release note is the release line being built")
+    func notesMatchVersion() {
+        // Bumping MARKETING_VERSION without writing its notes (or the other way
+        // round) is exactly the drift Account → Releases exists to prevent.
+        #expect(ReleaseNote.app.first?.version == AppVersion.releaseLine(of: AppVersion.marketing))
+    }
+
+    @Test("Release notes are newest first, unique and not empty")
+    func notesAreOrdered() {
+        let versions = ReleaseNote.app.map(\.version)
+        #expect(Set(versions).count == versions.count)
+        #expect(versions == versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending })
+        let dates = ReleaseNote.app.map(\.date)
+        #expect(dates == dates.sorted(by: >))
+        #expect(ReleaseNote.app.allSatisfy { !$0.changes.isEmpty })
+    }
+
+    @Test("The client header names the platform and build")
+    func clientHeader() {
+        #expect(AppVersion.clientHeader.hasPrefix("ios/") || AppVersion.clientHeader.hasPrefix("macos/"))
+        #expect(AppVersion.clientHeader.hasSuffix("(\(AppVersion.build))"))
+        #expect(AppVersion.releaseLine(of: "1.2.57") == "1.2")
+        #expect(AppVersion.releaseLine(of: "1.2") == "1.2")
+    }
+
+    @Test("Decodes the API's release notes")
+    func decodesReleases() throws {
+        let json = Data("""
+        {"api": {"service": "iRecord API", "version": "1.2.0", "commit": "3f2a9c1d8e4b",
+                 "branch": "main", "started_at": "2026-12-14T18:00:00.123456Z"},
+         "clients": [{"platform": "web", "version": "1.1.0+3f2a9c1",
+                      "last_seen": "2026-12-14T18:05:00Z"}],
+         "releases": [{"version": "1.2.0", "date": "2026-12-14", "title": "Search",
+                       "changes": [{"kind": "added", "text": "ICCID search"}]}]}
+        """.utf8)
+        let payload = try APIClient.decoder.decode(APIReleases.self, from: json)
+        #expect(payload.api.label == "1.2.0 (3f2a9c1)")
+        #expect(payload.clients.first?.platformName == "Web")
+        #expect(payload.releases.first?.changes.first?.kind == .added)
+        #expect(payload.releases.first?.displayDate.contains("14") == true)
+    }
+}

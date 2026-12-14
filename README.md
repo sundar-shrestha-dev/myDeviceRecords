@@ -159,6 +159,22 @@ xcodebuild test  -scheme myDeviceRecords -destination 'platform=iOS Simulator,na
 
 129 tests, no network or simulator UI required.
 
+## Versions and releases
+
+Xcode Cloud stamps the version on every build (`ci_scripts/ci_pre_xcodebuild.sh`): the major and
+minor come from `MARKETING_VERSION`, and the patch and build number come from `CI_BUILD_NUMBER`.
+So 1.2 shipping as build 57 is `1.2.57 (57)`. Account shows that next to the API's version. Every
+request sends `X-Client-Version: ios/1.2.57 (57)`, or `macos/…`, so the API can list the builds
+in use.
+
+**Account → Releases** (admins) shows what is running now: this app, the API and the newest web
+build the API has seen. It also lists every build that has called the API since its last deploy,
+plus the release notes for this app (`Model/ReleaseNote.swift`) and the API (`GET /v1/releases`).
+
+**Releasing:** run `Tools/bump-version.sh --bump-minor` and add the matching entry at the top of
+`ReleaseNote.app` in the same commit. Notes are written per release line (`1.2`), since the patch
+is whatever build number CI reaches. A test fails if the newest entry isn't the line being built.
+
 ## macOS notes
 
 - `myDeviceRecords/myDeviceRecords.entitlements` enables the App Sandbox plus
