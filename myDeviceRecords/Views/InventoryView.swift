@@ -36,6 +36,10 @@ struct InventoryView: View {
     /// Units queued for the tracking-note sheet, the same way.
     @State private var trackingTargets: [Device] = []
 
+    /// The barcode being scanned into the search field — an IMEI off a box or
+    /// an ICCID off a SIM carrier.
+    @State private var scanning: ScanField?
+
     private var selectedDevices: [Device] {
         store.devices.filter { selectedIDs.contains($0.id) }
     }
@@ -95,12 +99,16 @@ struct InventoryView: View {
             .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
             .inventorySearchable(
                 text: $store.query.searchText,
-                prompt: "IMEI, phone, holder, note — or status:installed"
+                prompt: "IMEI, phone, ICCID, holder — or status:installed"
             )
             .searchSuggestions { searchSuggestions }
             .toolbar { toolbarContent }
             .sheet(isPresented: $showingFilters) {
                 FilterSheet().mediumSheet()
+            }
+            .sheet(item: $scanning) { field in
+                ScannerSheet(field: field) { value in search(value, scannedAs: field) }
+                    .macSheetFrame(minWidth: 560, minHeight: 520)
             }
             .sheet(isPresented: $showingExport) {
                 ExportSheet().macSheetFrame(minWidth: 460, minHeight: 520)
@@ -703,6 +711,7 @@ struct InventoryView: View {
         ToolbarItem(placement: .barLeading) { viewsMenu }
         ToolbarItem(placement: .barTrailing) { selectButton }
         ToolbarItem(placement: .barTrailing) { groupMenu }
+        ToolbarItem(placement: .barTrailing) { scanMenu }
         ToolbarItem(placement: .barTrailing) { filterButton }
         ToolbarItem(placement: .barTrailing) {
             Button { showingExport = true } label: {
@@ -710,6 +719,25 @@ struct InventoryView: View {
             }
             .help("Export")
         }
+    }
+
+    /// Find a unit from the barcode in hand, rather than typing 20 digits.
+    private var scanMenu: some View {
+        Menu {
+            Button("Scan ICCID", systemImage: "simcard") { scanning = .iccid }
+            Button("Scan IMEI", systemImage: "barcode") { scanning = .imei }
+        } label: {
+            Image(systemName: "barcode.viewfinder")
+        }
+        .help("Search by a scanned ICCID or IMEI")
+        .accessibilityLabel("Search by barcode")
+    }
+
+    /// Scoped, so a scanned ICCID only finds the unit carrying that SIM — a
+    /// bare 20 digits could otherwise land inside a note or a reference.
+    private func search(_ value: String, scannedAs field: ScanField) {
+        let scope: SearchTerm.Scope = field == .iccid ? .iccid : .imei
+        withAnimation { store.query.searchText = "\(scope.rawValue):\(value)" }
     }
 
     private var selectButton: some View {

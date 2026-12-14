@@ -279,7 +279,7 @@ nonisolated struct DeviceQuery: Codable, Equatable, Sendable {
 struct SearchTerm: Equatable, Sendable {
     enum Scope: String, CaseIterable, Sendable {
         case any, imei, make, model, status, carrier, country, note, storage, color
-        case phone, sim, serial, assigned, claim
+        case phone, iccid, sim, serial, assigned, claim
 
         var hint: String {
             switch self {
@@ -294,6 +294,7 @@ struct SearchTerm: Equatable, Sendable {
             case .storage: "capacity"
             case .color: "finish"
             case .phone: "phone number"
+            case .iccid: "ICCID (SIM)"
             case .sim: "ICCID"
             case .serial: "serial number"
             case .assigned: "assigned holder"
@@ -306,7 +307,7 @@ struct SearchTerm: Equatable, Sendable {
     let text: String
 
     static func parse(_ raw: String) -> [SearchTerm] {
-        raw.lowercased()
+        joiningICCIDs(in: raw.lowercased())
             .split(whereSeparator: \.isWhitespace)
             .compactMap { token in
                 let piece = String(token)
@@ -323,11 +324,28 @@ struct SearchTerm: Equatable, Sendable {
             }
     }
 
+    /// An ICCID pasted or read off a SIM carrier in blocks of four —
+    /// `8901 2600 0000 0000 177` or `8901-2600-…` — closed up into one term.
+    ///
+    /// Left alone, the spaces split it into five terms that each match some
+    /// other unit's digits, and the dashes match nothing at all. Only a run
+    /// that adds up to an ICCID (19–20 digits from the 89 prefix) is joined,
+    /// so `s25 256` and a holder's name followed by a number stay as typed.
+    static func joiningICCIDs(in text: String) -> String {
+        guard let pattern = try? Regex(#"\d+(?:[ \-]+\d+)+"#) else { return text }
+        return text.replacing(pattern) { match in
+            let run = String(text[match.range])
+            let digits = run.filter(\.isNumber)
+            return (19...20).contains(digits.count) && digits.hasPrefix("89") ? digits : run
+        }
+    }
+
     /// Whether this term matches a record. `haystack` is the precomputed
     /// all-fields blob; scoped terms bypass it and check one field.
     func matches(_ device: Device, haystack: String) -> Bool {
         switch scope {
         case .any:      haystack.contains(text)
+                     || Self.punctuatedDigitsMatch(device.iccid, text)
         case .imei:     device.imei.contains(text)
                      || device.formattedIMEI.lowercased().contains(text)
                      || device.imei2.contains(text)
@@ -347,7 +365,7 @@ struct SearchTerm: Equatable, Sendable {
         // the separators the user typed are stripped back off.
         case .phone:    Self.digitsMatch(device.phoneNumber, text)
                      || device.formattedPhoneNumber.contains(text)
-        case .sim:      Self.digitsMatch(device.iccid, text)
+        case .iccid, .sim: Self.digitsMatch(device.iccid, text)
         case .serial:   device.serialNumber.lowercased().contains(text)
         case .assigned: device.assignedTo.lowercased().contains(text)
         case .claim:    device.claimedBy.lowercased().contains(text)
@@ -361,6 +379,16 @@ struct SearchTerm: Equatable, Sendable {
         let needle = typed.filter(\.isNumber)
         guard !needle.isEmpty else { return false }
         return stored.filter(\.isNumber).contains(needle)
+    }
+
+    /// A bare term of digits and dashes or dots — part of an ICCID copied from
+    /// a bill as `8901-2600-0000` — matched on its digits. Terms with letters
+    /// stay with the haystack, so `s25-ultra` doesn't become a search for 25.
+    private static func punctuatedDigitsMatch(_ stored: String, _ typed: String) -> Bool {
+        guard typed.contains(where: { !$0.isNumber }),
+              typed.allSatisfy({ $0.isNumber || $0 == "-" || $0 == "." })
+        else { return false }
+        return digitsMatch(stored, typed)
     }
 }
 
