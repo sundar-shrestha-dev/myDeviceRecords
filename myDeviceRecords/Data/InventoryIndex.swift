@@ -369,6 +369,7 @@ struct InventoryIndex: Sendable {
             device.phoneNumber,
             device.formattedPhoneNumber,
             device.iccid,
+            device.formattedICCID,
             device.assignedTo,
             device.claimedBy,
             device.claimReference,

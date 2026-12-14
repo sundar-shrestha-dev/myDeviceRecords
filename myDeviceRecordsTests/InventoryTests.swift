@@ -358,6 +358,39 @@ struct QueryTests {
         #expect(QueryEngine.run(query, on: index).total == 1)
     }
 
+    @Test("Search finds a unit by its ICCID, however it was pasted")
+    func iccidSearch() {
+        let sims = InventoryIndex(devices: [
+            makeDevice(imei: "351687741460108", iccid: "8901260000000000177"),
+            makeDevice(imei: "357431264701539", iccid: "8901260000000000185"),
+            makeDevice(imei: "355190204867956"),
+        ])
+        func found(_ text: String) -> [String] {
+            var query = DeviceQuery()
+            query.searchText = text
+            return QueryEngine.run(query, on: sims).allDevices.map(\.imei).sorted()
+        }
+
+        #expect(found("8901260000000000177") == ["351687741460108"])
+        // Blocks of four, as on the SIM carrier: one term, not five.
+        #expect(found("8901 2600 0000 0000 185") == ["357431264701539"])
+        #expect(found("8901-2600-0000-0000-177") == ["351687741460108"])
+        #expect(found("iccid:8901 2600 0000 0000 177") == ["351687741460108"])
+        // Part of one, dashed, as copied from a carrier bill.
+        #expect(found("0000-0185") == ["357431264701539"])
+        #expect(found("iccid:89012600") == ["351687741460108", "357431264701539"])
+        #expect(found("sim:0177") == ["351687741460108"])
+        #expect(found("8901 2600 0000 0000 999").isEmpty)
+    }
+
+    @Test("Only a run of digits that adds up to an ICCID is joined")
+    func iccidJoining() {
+        #expect(SearchTerm.joiningICCIDs(in: "8901 2600 0000 0000 177") == "8901260000000000177")
+        #expect(SearchTerm.joiningICCIDs(in: "moe 8901-2600-0000-0000-1770") == "moe 89012600000000001770")
+        #expect(SearchTerm.joiningICCIDs(in: "s25 256 2025") == "s25 256 2025")
+        #expect(SearchTerm.joiningICCIDs(in: "35 168774 146010 8") == "35 168774 146010 8")
+    }
+
     @Test("Multiple terms narrow rather than widen")
     func termsAreAnded() {
         var query = DeviceQuery()
