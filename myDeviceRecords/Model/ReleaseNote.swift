@@ -68,6 +68,19 @@ extension ReleaseNote {
     /// every build on that line (`1.2.57`) carries the same notes.
     static let app: [ReleaseNote] = [
         ReleaseNote(
+            version: "1.3",
+            date: "2026-12-14",
+            title: "Shared device models and inventory photos",
+            changes: [
+                added("Admins can add a manufacturer and model name to the shared Device Models catalog. This adds a model option in both clients, not a new inventory record."),
+                added("The add and edit pickers include shared models. Custom model names appear on device records and in inventory search."),
+                added("iPhone 18 Pro and Pro Max share one inventory photo per exact finish: Black, Silver, Glacier and Burgundy."),
+                added("Inventory photos cover Galaxy S26 Ultra, S25 Ultra, Z Fold5 and Z Fold6. Samsung photos can be shared across colors for the same model."),
+                changed("Older generic Galaxy Z Fold records keep their icon until identified as Fold5 or Fold6. Devices without matching photos also keep their existing icons."),
+                added("Device photo credits link to the original images and reuse licenses."),
+            ],
+        ),
+        ReleaseNote(
             version: "1.2",
             date: "2026-12-14",
             title: "Search by ICCID and phone number, versions and releases",
