@@ -24,6 +24,8 @@ struct DeviceFormView: View {
 
     let mode: Mode
     @State private var draft: Device
+    @State private var catalog: [AdminCatalogModel] = []
+    @State private var catalogUnavailable = false
     @FocusState private var imeiFocused: Bool
 
     /// Which picker row is showing. Held apart from the draft so clearing the
@@ -152,7 +154,7 @@ struct DeviceFormView: View {
         HStack(spacing: 14) {
             DeviceGlyph(device: draft, size: 62)
             VStack(alignment: .leading, spacing: 5) {
-                Text(draft.model.displayName)
+                Text(draft.modelDisplayName)
                     .font(.headline)
                 Text(draft.imei.isEmpty ? "IMEI pending" : draft.formattedIMEI)
                     .font(.system(.caption, design: .monospaced))
@@ -290,6 +292,26 @@ struct DeviceFormView: View {
         return models + [.other]
     }
 
+    private var customModelNames: [String] {
+        var names = catalog.filter { $0.make == draft.make }.map(\.name)
+        if let current = draft.catalogModel, !names.contains(current) { names.append(current) }
+        return names
+    }
+
+    private var modelSelection: Binding<String> {
+        Binding {
+            draft.catalogModel.map { "catalog:" + $0 } ?? draft.model.rawValue
+        } set: { value in
+            if value.hasPrefix("catalog:") {
+                draft.model = .other
+                draft.catalogModel = String(value.dropFirst("catalog:".count))
+            } else if let model = DeviceModel(rawValue: value) {
+                draft.catalogModel = nil
+                draft.model = model
+            }
+        }
+    }
+
     /// The model's capacities plus "unknown", and the current value if it is
     /// off-catalogue — so an old record keeps what it says.
     private var storageChoices: [StorageTier] {
@@ -314,6 +336,7 @@ struct DeviceFormView: View {
                 }
             }
             .onChange(of: draft.make) { _, newMake in
+                draft.catalogModel = nil
                 // Keep the pair coherent: switching manufacturer drops a model
                 // that belongs to the old one rather than leaving an iPhone
                 // labelled Samsung. Same rule as the web form.
@@ -325,10 +348,17 @@ struct DeviceFormView: View {
 
             // Narrowed to the chosen make, so the picker isn't a scroll past
             // every model of every manufacturer.
-            Picker("Model", selection: $draft.model) {
+            Picker("Model", selection: modelSelection) {
                 ForEach(modelChoices(for: draft.make), id: \.self) { model in
-                    Text(model.displayName).tag(model)
+                    Text(model.displayName).tag(model.rawValue)
                 }
+                ForEach(customModelNames, id: \.self) { name in
+                    Text(name).tag("catalog:" + name)
+                }
+            }
+            .task {
+                do { catalog = try await AdminCatalogAPI.list() }
+                catch { if !Task.isCancelled { catalogUnavailable = true } }
             }
             .onChange(of: draft.model) { _, newModel in
                 // Follow the model's manufacturer unless the user has already
@@ -339,8 +369,14 @@ struct DeviceFormView: View {
                 // Finish and capacity follow the model: an 18 Pro has no
                 // Cosmic Orange and no 128 GB, so a carried-over value would
                 // be a guess.
-                draft.color = newModel.fitting(draft.color)
-                draft.storage = newModel.fitting(draft.storage)
+                if draft.catalogModel == nil {
+                    draft.color = newModel.fitting(draft.color)
+                    draft.storage = newModel.fitting(draft.storage)
+                }
+            }
+
+            if catalogUnavailable {
+                Text("Shared device models are unavailable.").font(.caption).foregroundStyle(.secondary)
             }
 
             Divider()
@@ -358,7 +394,7 @@ struct DeviceFormView: View {
             // Finishes are offered where the model has a known palette (Apple,
             // and the current Samsung lines). Elsewhere a picker would invite a
             // guess, and a guessed finish counts as a real one.
-            if draft.make.isApple || draft.model.recordsFinish {
+            if draft.make.isApple || draft.model.recordsFinish || draft.catalogModel != nil {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Finish").font(.subheadline).foregroundStyle(.secondary)
                     HStack(spacing: 14) {

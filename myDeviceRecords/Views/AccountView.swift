@@ -20,7 +20,7 @@ struct AccountView: View {
     /// The API's version, for the version card; nil until it answers.
     @State private var apiVersion: APIVersionInfo?
 
-    private enum Route: Hashable { case activity, trash, releases }
+    private enum Route: Hashable { case activity, trash, releases, deviceModels, photoCredits }
 
     var body: some View {
         NavigationStack {
@@ -30,6 +30,7 @@ struct AccountView: View {
                     if auth.isAdmin { adminCard }
                     actionsCard
                     versionCard
+                    Button("Device Photo Credits") { route = .photoCredits }.font(.footnote)
                     activityCard
                 }
                 .padding(.horizontal, 16)
@@ -55,6 +56,8 @@ struct AccountView: View {
                 case .activity: ActivityView()
                 case .trash: TrashView()
                 case .releases: ReleasesView()
+                case .deviceModels: DeviceModelsView()
+                case .photoCredits: DevicePhotoCreditsView()
                 }
             }
             .navigationDestination(for: Device.self) { DeviceDetailView(device: $0) }
@@ -128,6 +131,8 @@ struct AccountView: View {
             linkRow("Recently Deleted", symbol: "trash.fill") { route = .trash }
             Divider().padding(.vertical, 2)
             linkRow("Releases", symbol: "shippingbox.fill") { route = .releases }
+            Divider().padding(.vertical, 2)
+            linkRow("Device Models", symbol: "iphone.gen3") { route = .deviceModels }
         }
         .cardSurface(padding: 18)
     }

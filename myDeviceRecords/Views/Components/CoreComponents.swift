@@ -189,6 +189,19 @@ struct DeviceGlyph: View {
     var size: CGFloat = 46
 
     var body: some View {
+        if let asset = InventoryProductPhotos.assetName(for: device) {
+            Image(asset)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(.rect(cornerRadius: size * 0.17))
+                .accessibilityHidden(true)
+        } else {
+            fallback
+        }
+    }
+
+    private var fallback: some View {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(Theme.gradient(device.color.tint))
             .frame(width: size, height: size)
@@ -219,7 +232,7 @@ struct DeviceRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(device.model.displayName)
+                    Text(device.modelDisplayName)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     // A mark rather than a badge: tracking applies to a small

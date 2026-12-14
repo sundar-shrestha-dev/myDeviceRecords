@@ -91,7 +91,7 @@ struct TrackingView: View {
                 device.phoneNumber, device.formattedPhoneNumber,
                 device.iccid, device.formattedICCID,
                 device.assignedTo, device.trackingNote, device.trackedBy,
-                device.model.displayName,
+                device.modelDisplayName,
             ].joined(separator: " ").lowercased()
             return haystack.contains(needle) || (!bare.isEmpty && haystack.contains(bare))
         }
@@ -409,7 +409,7 @@ struct TrackedDeviceRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(device.model.displayName)
+                    Text(device.modelDisplayName)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     if device.storage != .unknown {

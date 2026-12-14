@@ -35,6 +35,7 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
     var imei: String
     var make: DeviceMake
     var model: DeviceModel
+    var catalogModel: String? = nil
     var activation: Activation
     var blacklist: BlacklistState
     var storage: StorageTier
@@ -129,6 +130,7 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, imei, make, model, activation, blacklist, storage, color, status
+        case catalogModel = "catalog_model"
         case country, carrier, remark, iccid
         case isUsed = "is_used"
         case lock = "lock_state"
@@ -261,12 +263,15 @@ nonisolated struct Device: Identifiable, Hashable, Codable, Sendable {
         return ClaimKey(claimedBy: holder, claimReference: reference)
     }
 
+    var modelDisplayName: String { model == .other ? (catalogModel ?? model.displayName) : model.displayName }
+
     /// Body for POST/PATCH. The server owns id and the computed fields.
     var writePayload: [String: Any] {
         var payload: [String: Any] = [
             "imei": imei,
             "make": make.rawValue,
             "model": model.rawValue,
+            "catalog_model": (catalogModel as Any?) ?? NSNull(),
             "activation": activation.rawValue,
             "blacklist": blacklist.rawValue,
             "storage": storage.rawValue,
@@ -334,6 +339,7 @@ nonisolated extension Device {
         id = try container.decode(UUID.self, forKey: .id)
         imei = try container.decode(String.self, forKey: .imei)
         model = try container.decode(DeviceModel.self, forKey: .model)
+        catalogModel = try container.decodeIfPresent(String.self, forKey: .catalogModel)
         activation = try container.decode(Activation.self, forKey: .activation)
         blacklist = try container.decode(BlacklistState.self, forKey: .blacklist)
         storage = try container.decode(StorageTier.self, forKey: .storage)

@@ -98,7 +98,7 @@ struct DeviceDetailView: View {
                 Task { await store.delete(doomed) }
             }
         } message: {
-            Text("\(current.model.displayName) · \(current.formattedIMEI)")
+            Text("\(current.modelDisplayName) · \(current.formattedIMEI)")
         }
     }
 
@@ -210,7 +210,7 @@ struct DeviceDetailView: View {
             DeviceGlyph(device: current, size: 84).padding(.top, 8)
 
             VStack(spacing: 4) {
-                Text(current.model.displayName).font(.title2.weight(.bold))
+                Text(current.modelDisplayName).font(.title2.weight(.bold))
                 Text("\(current.storage.displayName) · \(current.color.displayName)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -567,7 +567,7 @@ struct DeviceDetailView: View {
                 symbol: current.make.symbol,
                 tint: current.make.tint
             )
-            DetailRow(label: "Model", value: current.model.displayName, symbol: current.model.symbol)
+            DetailRow(label: "Model", value: current.modelDisplayName, symbol: current.model.symbol)
             DetailRow(label: "Capacity", value: current.storage.displayName, symbol: "internaldrive")
             HStack(spacing: 10) {
                 Image(systemName: "paintpalette")

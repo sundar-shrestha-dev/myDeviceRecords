@@ -358,7 +358,7 @@ struct SearchTerm: Equatable, Sendable {
                      || device.formattedIMEI.lowercased().contains(text)
                      || device.imei2.contains(text)
         case .make:     device.make.displayName.lowercased().contains(text)
-        case .model:    device.model.displayName.lowercased().contains(text)
+        case .model:    device.modelDisplayName.lowercased().contains(text)
                      || device.model.shortName.lowercased().contains(text)
         case .status:   device.status.displayName.lowercased().contains(text)
                      || device.status.shortName.lowercased().contains(text)
@@ -512,9 +512,9 @@ enum QueryEngine {
                     ? lhs.imei < rhs.imei
                     : lhs.make.displayName < rhs.make.displayName
             case .model:
-                ordered = lhs.model.displayName == rhs.model.displayName
+                ordered = lhs.modelDisplayName == rhs.modelDisplayName
                     ? lhs.imei < rhs.imei
-                    : lhs.model.displayName < rhs.model.displayName
+                    : lhs.modelDisplayName < rhs.modelDisplayName
             case .availability:
                 // By declaration order, so ascending runs free → ineligible.
                 let left = Availability.allCases.firstIndex(of: lhs.availability) ?? 0
@@ -597,9 +597,9 @@ enum QueryEngine {
                         DeviceMake.allCases.firstIndex(of: device.make) ?? 0,
                         device.make.displayName, device.make.symbol, device.make.tint)
             case .model:
-                return (device.model.rawValue,
+                return (device.catalogModel.map { "catalog:\(device.make.rawValue):\($0)" } ?? device.model.rawValue,
                         DeviceModel.allCases.firstIndex(of: device.model) ?? 0,
-                        device.model.displayName, device.model.symbol, device.model.tint)
+                        device.modelDisplayName, device.model.symbol, device.model.tint)
             case .availability:
                 let bucket = device.availability
                 return (bucket.rawValue,

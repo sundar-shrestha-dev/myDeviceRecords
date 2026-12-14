@@ -374,7 +374,7 @@ struct InventoryIndex: Sendable {
             device.claimedBy,
             device.claimReference,
             device.make.displayName,
-            device.model.displayName,
+            device.modelDisplayName,
             device.model.shortName,
             device.status.displayName,
             device.storage.displayName,
